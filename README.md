@@ -40,7 +40,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 上下文裁剪
 
-工具结果最占上下文。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短：保留开头 1200 码点 + 一个 39 码点的标记 + 结尾 400 码点。数据库里的原文不动，纯读时裁剪，所以每轮重建的还是同一批。
+工具结果最占上下文，但真正烧钱的只有终端输出（本机实测占 `tool_result` 总字符的 88%）。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短，**只作用于 `super_admin:terminal`**：保留开头 `head` + 一个 39 码点的标记 + 结尾 `tail`（默认 1200/400）。`read_file`、`visit_web`、`operit_editor` 等其它工具结果，以及 `use_package` 加载的 skill 正文，原样保留。数据库里的原文不动，纯读时裁剪，所以每轮重建的还是同一批。
 
 | 配置项 | 默认 | 含义 |
 |---|---|---|
@@ -110,7 +110,7 @@ P
 
 ## 安装
 
-1. 下载 Release 资产 `com.nyan.turn_guard-1.0.6.toolpkg`（v1.0.6 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
+1. 下载 Release 资产 `com.nyan.turn_guard-1.0.7.toolpkg`（v1.0.7 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
 2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值
 3. 换版时必须**沿用原文件名**并清掉解包缓存，否则宿主按签名判定「无变化」不会重载
 
@@ -134,6 +134,7 @@ node --check dist/guard.js   # 语法自检
 
 ## 更新记录
 
+- **1.0.7** 裁剪范围收窄为白名单：只裁 `super_admin:terminal`，其余工具结果与 `use_package` 的 skill 正文原样保留；新增 `trimOnlyTools` 配置（缺省 `['super_admin:terminal']`，留空数组恢复旧行为）。依据：本机 1,518 条工具结果中 terminal 占 88% 字符，而代码、文档、规则类内容跨轮有价值
 - **1.0.6** 危险档标记统一为长标记，删掉「`saved >= 10000` 才给查库指引」——该分支从不触发，等于永远不给查法；放不下时回退短标记。设置页阈值文案改为「最小 39」并补「按当前首尾需 ≥ X」，空输入不再报「超过最大 0 字符」
 - **1.0.5** 设置页三处 UI：三档参数可手输、`min` 动态 = 标记 + 首尾、「保留开头/结尾」写明「0 = 全裁掉」；修 `TRIM_MARKER_LEN` 33→39（此前 `1200/400/1633` 能保存却静默不裁）
 - **1.0.4** 修设置页「相同失败」输入框为空：渲染点仍读旧字段 `errRepeatLimit`，与草稿/保存用的 `failWarnLimit` 不一致，填了也不会保存

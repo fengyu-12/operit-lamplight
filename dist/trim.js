@@ -1,7 +1,7 @@
 "use strict";
 /// <reference path="../types/index.d.ts" />
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TRIM_MARKER = void 0;
+exports.DEFAULT_TRIM_ONLY_TOOLS = exports.TRIM_MARKER = void 0;
 exports.codePointLength = codePointLength;
 exports.trimContent = trimContent;
 exports.trimHistory = trimHistory;
@@ -11,6 +11,16 @@ exports.trimHistory = trimHistory;
  * 只改「发模型的副本」，库里原文不动；确定性强，同输入同输出，不抖前缀。
  */
 exports.TRIM_MARKER = "\n\n[... tool result middle pruned ...]\n\n";
+// 只裁这些工具的结果；其余工具结果原样保留（ 2026-11-30 用户指定 ）。
+// 空数组 = 不限制，回到“所有超长 tool_result 都裁”。
+exports.DEFAULT_TRIM_ONLY_TOOLS = ['super_admin:terminal'];
+function toolMatches(name, pattern) {
+    if (typeof name !== 'string' || !name)
+        return false;
+    if (name === pattern)
+        return true;
+    return name.endsWith(':' + pattern) || pattern.endsWith(':' + name);
+}
 function codePointLength(text) {
     return Array.from(text).length;
 }
@@ -66,10 +76,13 @@ function trimHistory(turns, cfg) {
         if (!Array.isArray(turns) || !cfg || typeof cfg !== 'object' || cfg.trimEnabled === false)
             return null;
         const skipTools = Array.isArray(cfg.trimSkipTools) ? cfg.trimSkipTools : [];
+        const onlyTools = Array.isArray(cfg.trimOnlyTools) ? cfg.trimOnlyTools : exports.DEFAULT_TRIM_ONLY_TOOLS;
         let changed = false;
         const out = turns.map((turn) => {
             if (!turn || turn.kind !== 'TOOL_RESULT' || typeof turn.content !== 'string' ||
                 skipTools.indexOf(turn.toolName) !== -1)
+                return turn;
+            if (onlyTools.length > 0 && !onlyTools.some((p) => toolMatches(turn.toolName, p)))
                 return turn;
             const content = trimContent(turn.content, cfg);
             if (content === null)

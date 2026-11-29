@@ -8,6 +8,17 @@
 
 export const TRIM_MARKER = "\n\n[... tool result middle pruned ...]\n\n"
 
+// 只裁这些工具的结果；其余工具结果原样保留（ 2026-11-30 用户指定 ）。
+// 空数组 = 不限制，回到“所有超长 tool_result 都裁”。
+export const DEFAULT_TRIM_ONLY_TOOLS: string[] = ['super_admin:terminal']
+
+function toolMatches(name: unknown, pattern: string): boolean {
+  if (typeof name !== 'string' || !name) return false
+  if (name === pattern) return true
+  return name.endsWith(':' + pattern) || pattern.endsWith(':' + name)
+}
+
+
 export function codePointLength(text: string): number {
   return Array.from(text).length
 }
@@ -18,6 +29,8 @@ export interface TrimConfig {
   trimHeadChars: number
   trimTailChars: number
   trimSkipTools?: string[]
+  /** 只裁这些工具的结果；缺省 = DEFAULT_TRIM_ONLY_TOOLS */
+  trimOnlyTools?: string[]
 }
 
 export interface TurnLike {
@@ -84,10 +97,12 @@ export function trimHistory(
   try {
     if (!Array.isArray(turns) || !cfg || typeof cfg !== 'object' || cfg.trimEnabled === false) return null
     const skipTools = Array.isArray(cfg.trimSkipTools) ? cfg.trimSkipTools : []
+    const onlyTools = Array.isArray(cfg.trimOnlyTools) ? cfg.trimOnlyTools : DEFAULT_TRIM_ONLY_TOOLS
     let changed = false
     const out = turns.map((turn) => {
       if (!turn || turn.kind !== 'TOOL_RESULT' || typeof turn.content !== 'string' ||
         skipTools.indexOf(turn.toolName as string) !== -1) return turn
+      if (onlyTools.length > 0 && !onlyTools.some((p) => toolMatches(turn.toolName, p))) return turn
       const content = trimContent(turn.content, cfg)
       if (content === null) return turn
       changed = true

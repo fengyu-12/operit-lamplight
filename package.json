@@ -1,6 +1,6 @@
 {
   "name": "operit-lamplight",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Convergence guard for Operit ToolPkg: warn on runaway tool calls, block loops, then require a clear hand-off.",
   "private": true,
   "scripts": {
