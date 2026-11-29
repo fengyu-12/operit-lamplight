@@ -22,3 +22,7 @@ npm-debug.log*
 
 # 本地编辑备份，不入仓库
 *.bak-*
+
+# 本地基线与编辑器备份（tools/misc/baseline.py 产生）
+.baseline/
+*.bak-*
