@@ -3,6 +3,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULTS = void 0;
 exports.getConfig = getConfig;
+exports.getTrimConfig = getTrimConfig;
 exports.setConfig = setConfig;
 exports.resetConfig = resetConfig;
 exports.normalize = normalize;
@@ -10,9 +11,10 @@ exports.onChatMessage = onChatMessage;
 exports.onToolLifecycle = onToolLifecycle;
 exports.onToolPrompt = onToolPrompt;
 exports.onSystemPrompt = onSystemPrompt;
-
+exports.recordTrimStats = recordTrimStats;
 exports.flushEvents = flushEvents;
 exports.readStatus = readStatus;
+const trim = require("./trim");
 exports.DEFAULTS = {
     softCalls: 8,
     softMs: 5 * 60000,
@@ -27,6 +29,11 @@ exports.DEFAULTS = {
     hardBlock: true,
     adviceEnabled: true,
     warn: true,
+    trimEnabled: true,
+    trimMaxChars: 2000,
+    trimHeadChars: 1200,
+    trimTailChars: 400,
+    trimSkipTools: [],
 };
 const cfg = { ...exports.DEFAULTS };
 const states = new Map();
@@ -47,22 +54,36 @@ function isExemptTool(name) {
 const CONFIG_FILE = 'config.json';
 let configLoaded = false;
 let configLoadPromise = null;
-function clampConfig(raw) {
+function clampConfig(raw, base = {}) {
     if (!raw || typeof raw !== 'object')
-        return {};
-    const out = {};
-    const nums = ['softCalls', 'softMs', 'hardCalls', 'hardMs', 'idleResetMs', 'activeResetMs', 'repeatLimit', 'errRepeatLimit', 'failWarnLimit'];
+        return base;
+    const out = { ...base };
+    const nums = ['softCalls', 'softMs', 'hardCalls', 'hardMs', 'idleResetMs', 'activeResetMs', 'repeatLimit', 'errRepeatLimit', 'failWarnLimit', 'trimMaxChars', 'trimHeadChars', 'trimTailChars'];
     for (const k of nums) {
         const v = raw[k];
-        if (typeof v === 'number' && Number.isSafeInteger(v) && v >= (k === 'softMs' ? 0 : 1) && v <= 1e9)
+        const min = k === 'softMs' || k === 'trimHeadChars' || k === 'trimTailChars' ? 0 : 1;
+        if (typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= 1e9)
             out[k] = v;
     }
-    if (['hard', 'hard+fingerprint'].includes(raw.failWarnScope)) out.failWarnScope = raw.failWarnScope;
-    const bools = ['hardBlock', 'warn', 'adviceEnabled'];
+    if (['hard', 'hard+fingerprint'].includes(raw.failWarnScope))
+        out.failWarnScope = raw.failWarnScope;
+    const bools = ['hardBlock', 'warn', 'adviceEnabled', 'trimEnabled'];
     for (const k of bools) {
         const v = raw[k];
         if (typeof v === 'boolean')
             out[k] = v;
+    }
+    if (Object.prototype.hasOwnProperty.call(raw, 'trimSkipTools')) {
+        const names = Array.isArray(raw.trimSkipTools) ? raw.trimSkipTools : [];
+        out.trimSkipTools = Array.from(new Set(names.filter((name) => typeof name === 'string' && name.length <= 200))).slice(0, 50);
+    }
+    const head = out.trimHeadChars ?? exports.DEFAULTS.trimHeadChars;
+    const tail = out.trimTailChars ?? exports.DEFAULTS.trimTailChars;
+    const max = out.trimMaxChars ?? exports.DEFAULTS.trimMaxChars;
+    if (head + trim.codePointLength(trim.TRIM_MARKER) + tail > max) {
+        delete out.trimHeadChars;
+        delete out.trimTailChars;
+        delete out.trimMaxChars;
     }
     return out;
 }
@@ -101,22 +122,28 @@ async function getConfig() {
     await ensureConfigLoaded();
     return { ...cfg };
 }
+function getTrimConfig() {
+    const { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools } = cfg;
+    return { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools };
+}
 /** 工具侧 set：合并补丁、写盘、立即应用到内存态 cfg（无需重装/重启）。 */
 async function setConfig(patch) {
     await ensureConfigLoaded();
-    const clean = clampConfig(patch);
     try {
         const path = configPath();
         const exists = await Tools.Files.exists(path);
         const base = exists.exists ? clampConfig(JSON.parse((await Tools.Files.read(path)).content)) : {};
-        const next = { ...exports.DEFAULTS, ...base, ...clean };
+        const next = { ...exports.DEFAULTS, ...clampConfig(patch, base) };
         const dir = ToolPkg.getConfigDir().replace(/\/$/, '');
         await Tools.Files.mkdir(dir, true);
         const result = await Tools.Files.write(configPath(), JSON.stringify(next, null, 2), false);
         if (!result.operation.successful)
             throw new Error('config write failed');
         const verified = { ...exports.DEFAULTS, ...clampConfig(JSON.parse((await Tools.Files.read(path)).content)) };
-        if (Object.keys(next).some(k => verified[k] !== next[k])) throw new Error('config read-back mismatch');
+        if (Object.keys(next).some(k => k === 'trimSkipTools'
+            ? JSON.stringify(verified[k]) !== JSON.stringify(next[k])
+            : verified[k] !== next[k]))
+            throw new Error('config read-back mismatch');
         Object.assign(cfg, verified);
     }
     catch (e) {
@@ -260,7 +287,7 @@ function onToolLifecycle(ev) {
     // result/error/finished 对同一签名幂等结束在途，兼容宿主终态事件组合。
     if (['tool_execution_result', 'tool_execution_error', 'tool_execution_finished'].includes(ev.event)) {
         const key = normalize(p.toolName ?? '', p.parameters);
-        s.inFlight = s.inFlight.filter(k => k !== key);
+        s.inFlight = s.inFlight.filter((k) => k !== key);
         if (s.requestedCall?.key === key)
             s.requestedCall = null;
     }
@@ -280,7 +307,8 @@ function onToolLifecycle(ev) {
                 s.failureFingerprint = fingerprint;
                 s.failureKey = key;
             }
-        } else {
+        }
+        else {
             s.hardFailures = 0;
             s.failureFingerprint = '';
             s.failureKey = '';
@@ -308,7 +336,7 @@ function onToolLifecycle(ev) {
                 s.budgetCalls += 1;
                 s.lastBlockReason = hitRepeat ? '重复调用' : hitBudget ? '超出单轮工具调用预算' : '超出单轮时间预算';
                 s.icRepeat = 0;
-                decision = { action: 'block', reason: s.lastBlockReason + '，本次调用已拦截。请立即用一条用户可见回复说明：① 已验证结果 ② 未完成项 ③ 阻塞 ④ 可行下一步。不要再调用工具，不得伪称完成。' };
+                decision = { action: 'block', reason: s.lastBlockReason + '，本次调用已拦截。立即在 content 里回用户：已验证结果、未完成项、阻塞、可行下一步。不再调工具，不伪称完成。' };
             }
             else {
                 const reason = checkWarning(s, now);
@@ -318,7 +346,7 @@ function onToolLifecycle(ev) {
                     s.icRepeat = 0;
                     s.icLastKey = '';
                     s.softBlockedTool = String(p.toolName ?? '');
-                    s.inFlight = s.inFlight.filter(k => k !== key);
+                    s.inFlight = s.inFlight.filter((k) => k !== key);
                     decision = { action: 'block', reason };
                 }
                 else {
@@ -334,28 +362,30 @@ function onToolLifecycle(ev) {
             action: 'block', reason: decision.reason });
     return decision;
 }
-const SOFT_TAIL = '本次调用被拦下仅用于提醒，不是错误、不计失败。请先用一句用户可见的话说明当前进度（已确认什么 / 还在查什么），然后继续原任务；后续调用正常放行，不会再被这条提醒拦截。';
+const SOFT_TAIL = '这不是错误、不计失败，后续调用正常放行。';
 function checkWarning(s, now) {
-    if (!cfg.hardBlock || !cfg.warn || s.warned) return;
+    if (!cfg.hardBlock || !cfg.warn || s.warned)
+        return;
     let text;
     if (s.calls >= cfg.softCalls) {
         s.warnKind = 'calls';
-        text = `本轮已连续调用工具 ${s.calls} 次（阈值 ${cfg.softCalls}）。` + SOFT_TAIL;
+        text = `连续工具调用达到 ${cfg.softCalls} 次：先在 content 里回用户一句当前进度（已拿到什么、还缺什么），再继续。` + SOFT_TAIL;
     }
     else if (s.hardFailures >= cfg.failWarnLimit) {
         s.warnKind = 'errors';
-        text = `检测到连续硬失败 ${s.hardFailures} 次（超时 / 权限 / 参数 / 执行异常）。本次调用被拦下仅用于提醒，不是新的错误。请先报告失败原因与已试路径，再决定是否换一次实质不同的做法；后续调用正常放行。`;
+        text = `同工具同参数连续失败：在 content 里回用户一句失败原因并停下；原因不明就说尚未查明。`;
     }
     else if (cfg.softMs > 0 && now - s.activeSince >= cfg.softMs) {
         s.warnKind = 'time';
-        text = `本轮已连续运行 ${Number(((now - s.activeSince) / 60000).toFixed(2))} 分钟（阈值 ${Number((cfg.softMs / 60000).toFixed(2))} 分钟）。` + SOFT_TAIL;
+        text = `本轮耗时较久：先在 content 里回用户一句当前进展，再继续。` + SOFT_TAIL;
     }
-    if (!text) return;
+    if (!text)
+        return;
     s.warned = true;
     return '【软提醒 · 灯火阑珊】' + text;
 }
 // 兼容导出：宿主无轮内 prompt 注入点，不注册、不消费提醒。
-function onToolPrompt() {}
+function onToolPrompt() { }
 // ===== 0.9.0：常驻收敛规则走 system prompt 层 =====
 // 目的：绕过两个缺陷——① advice 必须 use_package 激活才进工具面；② toolPrompt 属低权限层。
 // 特征：无状态（不读不写计数器）、幂等（比较并更新自有块），不会消费软提醒门闩。
@@ -366,11 +396,11 @@ function persistentAdvice() {
     return [
         PERSISTENT_MARK,
         '交付前先说明：已确认什么、还缺什么。',
-        '连续工具调用较多或本轮耗时较久时，先给用户一句当前进度再继续原任务。',
+        '连续工具调用较多或本轮耗时较久时，先在 content 里回用户一句当前进度，再继续原任务。',
         '连续硬失败时，先向用户说明失败原因与已试过的做法，再决定是否换一次实质不同的做法。',
         '同一工具同一参数反复调用视为原地打转，启用硬拦截时会按阻塞处理。',
         '启用硬拦截且达到调用或时长上限时，工具调用会被拒绝；请直接收尾并说明已验证结果、未完成项、阻塞与可行下一步。',
-        '触发式软提醒仅用于提醒，不是错误；先报告进度，然后继续原任务，后续调用正常放行。',
+        '触发式软提醒在 content 里回用户一句后继续原任务：它不是错误、不计失败，后续调用正常放行。',
         '具体阈值与开关见「灯火阑珊设置」。',
         '用户发来新消息即视为新一轮，重新计数。',
         PERSISTENT_END,
@@ -422,6 +452,9 @@ function recordEvent(record) {
             persistence.lastError = 'JSONL 写入失败，recentEvents 保留最近 5 条';
         }
     });
+}
+function recordTrimStats(stats) {
+    recordEvent({ event: 'trim', ...stats });
 }
 /** Host wrapper awaits queued writes; core stays synchronous for event sequence tests. */
 async function flushEvents() { await writeQueue; }

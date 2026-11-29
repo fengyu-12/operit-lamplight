@@ -78,6 +78,9 @@ function positiveInt(value, allowZero) {
         throw new Error("阈值必须为范围内的正整数");
     return n;
 }
+function nonNegativeInt(value) {
+    return positiveInt(value, true);
+}
 
 async function Screen(ctx) {
     // ===== 状态读取（首次挂载 + 刷新按钮 + 保存后）=====
@@ -106,11 +109,15 @@ async function Screen(ctx) {
             hardCalls: cfg.hardCalls,
             repeatLimit: cfg.repeatLimit,
             idleResetMsSec: Math.round((cfg.idleResetMs || 120000) / 1000),
-            errRepeatLimit: Math.round(cfg.errRepeatLimit || 3),
+            failWarnLimit: cfg.failWarnLimit || 3,
             hardMsMin: Math.round((cfg.hardMs || 1200000) / 60000),
             hardBlock: !!cfg.hardBlock,
             adviceEnabled: cfg.adviceEnabled !== false,
-            warn: !!cfg.warn
+            warn: !!cfg.warn,
+            trimEnabled: cfg.trimEnabled !== false,
+            trimMaxChars: cfg.trimMaxChars != null ? cfg.trimMaxChars : 2000,
+            trimHeadChars: cfg.trimHeadChars != null ? cfg.trimHeadChars : 1200,
+            trimTailChars: cfg.trimTailChars != null ? cfg.trimTailChars : 400
         };
     }
 
@@ -151,12 +158,32 @@ async function Screen(ctx) {
                 hardCalls: positiveInt(d.hardCalls),
                 repeatLimit: positiveInt(d.repeatLimit),
                 idleResetMs: positiveInt(d.idleResetMsSec) * 1000,
-                errRepeatLimit: positiveInt(d.errRepeatLimit),
+                failWarnLimit: positiveInt(d.failWarnLimit),
                 hardMs: positiveInt(d.hardMsMin) * 60000,
                 hardBlock: !!d.hardBlock,
                 adviceEnabled: !!d.adviceEnabled,
-                warn: !!d.warn
+                warn: !!d.warn,
+                trimEnabled: !!d.trimEnabled,
+                trimMaxChars: positiveInt(d.trimMaxChars),
+                trimHeadChars: nonNegativeInt(d.trimHeadChars),
+                trimTailChars: nonNegativeInt(d.trimTailChars)
             };
+            // 硬拦截：裁剪开启时验证组合合法性
+            if (patch.trimEnabled) {
+                var tMax = patch.trimMaxChars;
+                var tHead = patch.trimHeadChars;
+                var tTail = patch.trimTailChars;
+                if (!Number.isFinite(tMax) || !Number.isFinite(tHead) || !Number.isFinite(tTail)) {
+                    error.set("裁剪参数必须为有效数字");
+                    saving.set(false);
+                    return;
+                }
+                if (tHead + 33 + tTail > tMax) {
+                    error.set("保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 33）= " + (tHead + tTail + 33) + " 字符，超过最大 " + tMax + " 字符；无法保存，请调整");
+                    saving.set(false);
+                    return;
+                }
+            }
             var res = checkedResult(await ctx.callTool("turn_guard:turn_guard_config", { action: "set", patch: patch }));
             if (res && res.ok === false) {
                 error.set("保存失败：" + (res.error || "未知错误"));
@@ -277,6 +304,41 @@ async function Screen(ctx) {
         ])
     ]));
 
+    // 卡1.5：上下文裁剪
+    var trimValidationError = "";
+    if (draft.value) {
+        var tMax = Number(draft.value.trimMaxChars);
+        var tHead = Number(draft.value.trimHeadChars);
+        var tTail = Number(draft.value.trimTailChars);
+        if (Number.isFinite(tMax) && Number.isFinite(tHead) && Number.isFinite(tTail)) {
+            if (tHead + 33 + tTail > tMax) {
+                trimValidationError = "保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 33）= " + (tHead + tTail + 33) + " 字符，超过最大 " + tMax + " 字符；请调整";
+            }
+        }
+    }
+    cards.push(ctx.UI.Card({ fillMaxWidth: true, shape: { cornerRadius: 12 } }, [
+        ctx.UI.Column({ fillMaxWidth: true, padding: 12, spacing: 6 }, [
+            ctx.UI.Text({ text: "上下文裁剪", fontWeight: "bold", style: "bodySmall" }),
+            toggleRow("工具输出裁剪", "trimEnabled", "关掉后旧工具输出恢复完整原文，会触发一次缓存重建；当轮新结果不受影响"),
+            draft.value && draft.value.trimEnabled ? ctx.UI.Column({ fillMaxWidth: true, padding: { top: 6 } }, [
+                ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#F9F9F9", shape: { cornerRadius: 8 } }, [
+                    ctx.UI.Column({ fillMaxWidth: true, padding: 10, spacing: 4 }, [
+                        ctx.UI.Text({ text: "裁剪参数", style: "labelMedium", fontWeight: "bold" }),
+                        ctx.UI.Text({ text: "改保留大小时会触发一次缓存重建；只改阈值通常不会", style: "labelSmall", color: "#888888" }),
+                        stepRow("阈值", "trimMaxChars", 100, 300, " 字符", "工具输出超过此值才裁剪"),
+                        stepRow("保留开头", "trimHeadChars", 100, 0, " 字符", ""),
+                        stepRow("保留结尾", "trimTailChars", 100, 0, " 字符", "")
+                    ])
+                ]),
+                trimValidationError ? ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#FFEBEE", shape: { cornerRadius: 8 } }, [
+                    ctx.UI.Row({ padding: 8, verticalAlignment: "center" }, [
+                        ctx.UI.Text({ text: "⚠ " + trimValidationError, style: "labelSmall", color: "#C62828" })
+                    ])
+                ]) : ctx.UI.Spacer({ height: 0 })
+            ]) : ctx.UI.Spacer({ height: 0 })
+        ])
+    ]));
+
     var emptyHint = function () {
         return ctx.UI.Text({ text: loading.value ? "加载中…" : "暂无数据", style: "labelSmall", color: "#888888" });
     };
@@ -309,7 +371,7 @@ async function Screen(ctx) {
             draft.value ? ctx.UI.Column({ fillMaxWidth: true }, [
                 stepRow("相同调用", "repeatLimit", STEP.repeatLimit, 1, " 次",
                     "同一工具、同一参数连续出现多少次，判定为原地打转。"),
-                stepRow("相同失败", "errRepeatLimit", STEP.errRepeatLimit, 1, " 次",
+                stepRow("相同失败", "failWarnLimit", STEP.errRepeatLimit, 1, " 次",
                     "同一工具、同一参数连续报错多少次，判定当前做法没有进展。")
             ]) : emptyHint()
         ])

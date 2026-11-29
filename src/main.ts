@@ -1,5 +1,7 @@
 /// <reference path="../types/index.d.ts" />
 import { onToolLifecycle, onToolPrompt, onSystemPrompt, onChatMessage, flushEvents, readStatus } from './guard'
+import { getTrimConfig, recordTrimStats } from './guard'
+import trim = require('./trim')
 import settingsScreen from './ui/settings/index.ui.js'
 
 /** 工具生命周期钩子：必须是导出的具名函数引用（宿主硬约束，不能写内联箭头）。 */
@@ -11,7 +13,7 @@ export function turnGuardLifecycle(ev: any) {
 
 /** 提示组装钩子：同样必须是导出的具名函数引用。 */
 export function turnGuardPrompt(ev: any) {
-  const result = onToolPrompt(ev)
+  const result = (onToolPrompt as any)(ev)
   Promise.resolve(flushEvents()).catch(() => { /* best effort */ })
   return result
 }
@@ -24,6 +26,33 @@ export function turnGuardSystemPrompt(ev: any) {
   return onSystemPrompt(ev)
 }
 
+/** 历史裁剪钩子（1.0.x）：只在 after_prepare_history 动手，返回新数组即替换发模型的副本。 */
+export function turnGuardHistory(ev: any) {
+  try {
+    const p = (ev && ev.eventPayload) || {}
+    if (p.stage !== 'after_prepare_history') return null
+    const turns = p.preparedHistory
+    if (!Array.isArray(turns)) return null
+    const cfg = getTrimConfig()
+    const out = trim.trimHistory(turns, cfg)
+    if (!out) return null
+
+    const stats = { cut: 0, saved: 0, savedByTool: Object.create(null) as Record<string, number> }
+    for (let i = 0; i < turns.length; i++) {
+      if (out[i] === turns[i]) continue
+      const saved = trim.codePointLength(turns[i].content as string) - trim.codePointLength((out[i] as any).content as string)
+      const toolName = turns[i].toolName ?? ''
+      stats.cut += 1
+      stats.saved += saved
+      stats.savedByTool[toolName] = (stats.savedByTool[toolName] ?? 0) + saved
+    }
+    recordTrimStats(stats)
+    return out
+  } catch (e) {
+    return null
+  }
+}
+
 /** 消息落盘通知：具名导出以供宿主定位。 */
 export function turnGuardMessage(ev: ToolPkg.ChatMessageHookEvent) {
   return onChatMessage(ev)
@@ -33,7 +62,7 @@ export function turnGuardMessage(ev: ToolPkg.ChatMessageHookEvent) {
 export function registerToolPkg(): boolean {
   ToolPkg.registerChatMessageHook({ id: 'turn_guard_message', function: turnGuardMessage })
   ToolPkg.registerToolLifecycleHook({ id: 'turn_guard_lifecycle', function: turnGuardLifecycle })
-  ToolPkg.registerToolPromptComposeHook({ id: 'turn_guard_prompt', function: turnGuardPrompt })
+  ToolPkg.registerPromptHistoryHook({ id: 'turn_guard_history', function: turnGuardHistory as any })
   ToolPkg.registerSystemPromptComposeHook({ id: 'turn_guard_system_prompt', function: turnGuardSystemPrompt })
   ToolPkg.registerUiRoute({
     id: 'turn_guard_settings',

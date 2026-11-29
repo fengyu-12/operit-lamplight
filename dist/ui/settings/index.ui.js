@@ -78,6 +78,9 @@ function positiveInt(value, allowZero) {
         throw new Error("阈值必须为范围内的正整数");
     return n;
 }
+function nonNegativeInt(value) {
+    return positiveInt(value, true);
+}
 
 async function Screen(ctx) {
     // ===== 状态读取（首次挂载 + 刷新按钮 + 保存后）=====
@@ -110,7 +113,11 @@ async function Screen(ctx) {
             hardMsMin: Math.round((cfg.hardMs || 1200000) / 60000),
             hardBlock: !!cfg.hardBlock,
             adviceEnabled: cfg.adviceEnabled !== false,
-            warn: !!cfg.warn
+            warn: !!cfg.warn,
+            trimEnabled: cfg.trimEnabled !== false,
+            trimMaxChars: cfg.trimMaxChars != null ? cfg.trimMaxChars : 2000,
+            trimHeadChars: cfg.trimHeadChars != null ? cfg.trimHeadChars : 1200,
+            trimTailChars: cfg.trimTailChars != null ? cfg.trimTailChars : 400
         };
     }
 
@@ -155,8 +162,28 @@ async function Screen(ctx) {
                 hardMs: positiveInt(d.hardMsMin) * 60000,
                 hardBlock: !!d.hardBlock,
                 adviceEnabled: !!d.adviceEnabled,
-                warn: !!d.warn
+                warn: !!d.warn,
+                trimEnabled: !!d.trimEnabled,
+                trimMaxChars: positiveInt(d.trimMaxChars),
+                trimHeadChars: nonNegativeInt(d.trimHeadChars),
+                trimTailChars: nonNegativeInt(d.trimTailChars)
             };
+            // 硬拦截：裁剪开启时验证组合合法性
+            if (patch.trimEnabled) {
+                var tMax = patch.trimMaxChars;
+                var tHead = patch.trimHeadChars;
+                var tTail = patch.trimTailChars;
+                if (!Number.isFinite(tMax) || !Number.isFinite(tHead) || !Number.isFinite(tTail)) {
+                    error.set("裁剪参数必须为有效数字");
+                    saving.set(false);
+                    return;
+                }
+                if (tHead + 33 + tTail > tMax) {
+                    error.set("保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 33）= " + (tHead + tTail + 33) + " 字符，超过最大 " + tMax + " 字符；无法保存，请调整");
+                    saving.set(false);
+                    return;
+                }
+            }
             var res = checkedResult(await ctx.callTool("turn_guard:turn_guard_config", { action: "set", patch: patch }));
             if (res && res.ok === false) {
                 error.set("保存失败：" + (res.error || "未知错误"));
@@ -273,7 +300,42 @@ async function Screen(ctx) {
             ctx.UI.Text({ text: "行为设置", fontWeight: "bold", style: "bodySmall" }),
             toggleRow("达到上限时拦截", "hardBlock", "触及硬阈值后拒绝工具调用，而非仅作提示"),
             toggleRow("常驻收敛规则", "adviceEnabled", "将收敛规则加入系统提示，与触发式提醒独立"),
-            toggleRow("接近阈值时提醒", "warn", "次数、时长或连续硬失败达到阈值时，拦下当次调用提醒一次，随后可重试继续")
+            toggleRow("接近阈值时提醒", "warn", "达到软阈值、时长到点或同一做法连续失败时，注入一次提醒，不中断执行")
+        ])
+    ]));
+
+    // 卡1.5：上下文裁剪
+    var trimValidationError = "";
+    if (draft.value) {
+        var tMax = Number(draft.value.trimMaxChars);
+        var tHead = Number(draft.value.trimHeadChars);
+        var tTail = Number(draft.value.trimTailChars);
+        if (Number.isFinite(tMax) && Number.isFinite(tHead) && Number.isFinite(tTail)) {
+            if (tHead + 33 + tTail > tMax) {
+                trimValidationError = "保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 33）= " + (tHead + tTail + 33) + " 字符，超过最大 " + tMax + " 字符；请调整";
+            }
+        }
+    }
+    cards.push(ctx.UI.Card({ fillMaxWidth: true, shape: { cornerRadius: 12 } }, [
+        ctx.UI.Column({ fillMaxWidth: true, padding: 12, spacing: 6 }, [
+            ctx.UI.Text({ text: "上下文裁剪", fontWeight: "bold", style: "bodySmall" }),
+            toggleRow("工具输出裁剪", "trimEnabled", "关掉后旧工具输出恢复完整原文，会触发一次缓存重建；当轮新结果不受影响"),
+            draft.value && draft.value.trimEnabled ? ctx.UI.Column({ fillMaxWidth: true, padding: { top: 6 } }, [
+                ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#F9F9F9", shape: { cornerRadius: 8 } }, [
+                    ctx.UI.Column({ fillMaxWidth: true, padding: 10, spacing: 4 }, [
+                        ctx.UI.Text({ text: "裁剪参数", style: "labelMedium", fontWeight: "bold" }),
+                        ctx.UI.Text({ text: "改保留大小时会触发一次缓存重建；只改阈值通常不会", style: "labelSmall", color: "#888888" }),
+                        stepRow("阈值", "trimMaxChars", 100, 300, " 字符", "工具输出超过此值才裁剪"),
+                        stepRow("保留开头", "trimHeadChars", 100, 0, " 字符", ""),
+                        stepRow("保留结尾", "trimTailChars", 100, 0, " 字符", "")
+                    ])
+                ]),
+                trimValidationError ? ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#FFEBEE", shape: { cornerRadius: 8 } }, [
+                    ctx.UI.Row({ padding: 8, verticalAlignment: "center" }, [
+                        ctx.UI.Text({ text: "⚠ " + trimValidationError, style: "labelSmall", color: "#C62828" })
+                    ])
+                ]) : ctx.UI.Spacer({ height: 0 })
+            ]) : ctx.UI.Spacer({ height: 0 })
         ])
     ]));
 
@@ -291,11 +353,11 @@ async function Screen(ctx) {
                 stepRow("活动断档", "activeResetMsMin", STEP.activeResetMsMin, 1, " 分钟",
                     "无在途工具且静默超过此值与空闲重置的较大值，重开活动计时。"),
                 stepRow("软阈值", "softCalls", STEP.softCalls, 1, " 次",
-                    "本轮达到阈值时仅软拦一次，汇报后可继续。被拦的那次也算一次调用。"),
+                    "本轮累计调用达到该次数，注入一次提醒。"),
                 stepRow("提醒时长", "softMsMin", STEP.softMsMin, 0, " 分钟",
                     "从活动首个事件计时；0 关闭时长提醒。"),
                 stepRow("硬阈值", "hardCalls", STEP.hardCalls, 1, " 次",
-                    "本轮计入硬预算的调用达到该次数，拒绝后续工具调用；软提醒拦下的调用不计硬预算。"),
+                    "本轮累计调用达到该次数，拒绝后续工具调用。"),
                 stepRow("硬停时长", "hardMsMin", STEP.hardMsMin, 1, " 分钟",
                     "从活动首个事件计时，到时拒绝工具调用。")
             ]) : emptyHint()
@@ -309,9 +371,8 @@ async function Screen(ctx) {
             draft.value ? ctx.UI.Column({ fillMaxWidth: true }, [
                 stepRow("相同调用", "repeatLimit", STEP.repeatLimit, 1, " 次",
                     "同一工具、同一参数连续出现多少次，判定为原地打转。"),
-                stepRow("硬失败提醒", "failWarnLimit", 1, 1, " 次",
-                    "连续超时、权限、参数或执行异常；忽略非零退出码。"),
-                ctx.UI.Text({text:"相同失败 errRepeatLimit：暂不支持（宿主无对应事件）", color:"#888888", style:"labelSmall"})
+                stepRow("相同失败", "failWarnLimit", STEP.errRepeatLimit, 1, " 次",
+                    "同一工具、同一参数连续报错多少次，判定当前做法没有进展。")
             ]) : emptyHint()
         ])
     ]));
