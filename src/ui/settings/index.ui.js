@@ -118,9 +118,9 @@ async function Screen(ctx) {
             adviceEnabled: cfg.adviceEnabled !== false,
             warn: !!cfg.warn,
             trimEnabled: cfg.trimEnabled !== false,
-            trimMaxChars: cfg.trimMaxChars != null ? cfg.trimMaxChars : 2000,
-            trimHeadChars: cfg.trimHeadChars != null ? cfg.trimHeadChars : 1200,
-            trimTailChars: cfg.trimTailChars != null ? cfg.trimTailChars : 400
+            trimMaxChars: cfg.trimMaxChars != null ? cfg.trimMaxChars : 500,
+            trimHeadChars: cfg.trimHeadChars != null ? cfg.trimHeadChars : 0,
+            trimTailChars: cfg.trimTailChars != null ? cfg.trimTailChars : 0
         };
     }
 

@@ -34,9 +34,9 @@ export const DEFAULTS = {
     adviceEnabled: true,
     warn: true,
     trimEnabled: true,
-    trimMaxChars: 2000,
-    trimHeadChars: 1200,
-    trimTailChars: 400,
+    trimMaxChars: 500,
+    trimHeadChars: 0,
+    trimTailChars: 0,
     trimSkipTools: [],
 };
 const cfg: GuardConfig = { ...DEFAULTS };

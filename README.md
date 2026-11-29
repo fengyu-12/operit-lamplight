@@ -40,14 +40,14 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 上下文裁剪
 
-工具结果最占上下文，但真正烧钱的只有终端输出（本机实测占 `tool_result` 总字符的 88%）。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短，**只作用于 `super_admin:terminal`**：保留开头 `head` + 一个 39 码点的标记 + 结尾 `tail`（默认 1200/400）。`read_file`、`visit_web`、`operit_editor` 等其它工具结果，以及 `use_package` 加载的 skill 正文，原样保留。数据库里的原文不动，纯读时裁剪，所以每轮重建的还是同一批。
+工具结果最占上下文，但真正烧钱的只有终端输出（本机实测占 `tool_result` 总字符的 88%）。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短，**只作用于 `super_admin:terminal`**：默认把整条换成一句标记（`head=0, tail=0`，标记含原文长度与查回指引）。`read_file`、`visit_web`、`operit_editor` 等其它工具结果，以及 `use_package` 加载的 skill 正文，原样保留。数据库里的原文不动，纯读时裁剪，所以每轮重建的还是同一批。
 
 | 配置项 | 默认 | 含义 |
 |---|---|---|
 | `trimEnabled` | `true` | 总开关，设置页「上下文裁剪」卡第一行 |
-| `trimMaxChars` | 2000 | 总码点超过它才裁；裁出来的长度与它无关 |
-| `trimHeadChars` | 1200 | 保留开头多少码点 |
-| `trimTailChars` | 400 | 保留结尾多少码点 |
+| `trimMaxChars` | 500 | 总码点超过它才裁；≤500 的短结果原样保留 |
+| `trimHeadChars` | 0 | 保留开头多少码点；默认 0 |
+| `trimTailChars` | 0 | 保留结尾多少码点；默认 0 |
 
 - 触发裁剪就换一段前缀，缓存命中率掉一档。改任一项都会让历史重新裁剪一次，代价与剩余历史长度成正比。
 - `head + 39 + tail > max` 是非法组合，设置页会拦下保存；绕过界面手改配置文件则裁剪静默跳过（`trimContent` 返回 `null`），不会写出超长标记。
