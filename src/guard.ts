@@ -204,7 +204,7 @@ function stateOf(chatId: any, now: number): GuardState {
     let s = states.get(chatId);
     lastChatId = chatId;
     if (!s) {
-        s = { chatId, lastSender: '(unknown)', lastSenderAt: 0, activeSince: now, inFlight: [], requestedCall: null, windowStart: now, calls: 0, icCalls: 0, budgetCalls: 0, softBlockedTool: '', icRepeat: 0, icLastKey: '', warned: false, lastKey: '', repeat: 0, lastErr: '', errRepeat: 0, hardFailures: 0, failureFingerprint: '', failureKey: '', lastEventAt: now, lastBlockReason: '', exemptCalls: 0, warnKind: '' };
+        s = { chatId, lastSender: '(unknown)', lastSenderAt: 0, activeSince: now, inFlight: [], requestedCall: null, windowStart: now, calls: 0, icCalls: 0, budgetCalls: 0, softBlockedTool: '', hardBlockedTool: '', icRepeat: 0, icLastKey: '', warned: false, lastKey: '', repeat: 0, lastErr: '', errRepeat: 0, hardFailures: 0, failureFingerprint: '', failureKey: '', lastEventAt: now, lastBlockReason: '', exemptCalls: 0, warnKind: '' };
     }
     // Map insertion order tracks access without changing event/window timestamps.
     states.delete(chatId);
@@ -256,8 +256,7 @@ function rollWindow(s: GuardState, now: number): void {
         s.icCalls = 0;
         s.requestedCall = null;
         s.budgetCalls = 0;
-        // Keep the soft-block exemption for delayed terminal events. A new request
-        // clears it; resetting count/time windows must not turn a reminder into a failure.
+        // Retain block exemptions across idle windows for delayed terminal events.
         s.icRepeat = 0;
         s.icLastKey = '';
     }
@@ -278,8 +277,9 @@ export function onToolLifecycle(ev: any): any {
                 s.inFlight.push(pendingKey);
             s.requestedCall = { toolName: p.toolName, key: pendingKey };
             s.failureKey = '';
-            // A new attempt ends the soft-block result exemption, even if no terminal event arrived.
+            // A new attempt ends block result exemptions, even if no terminal event arrived.
             s.softBlockedTool = '';
+            s.hardBlockedTool = '';
             s.calls += 1;
             const key = normalize(p.toolName ?? '', p.parameters);
             s.repeat = key === s.lastKey ? s.repeat + 1 : 1;
@@ -293,10 +293,12 @@ export function onToolLifecycle(ev: any): any {
         if (s.requestedCall?.key === key)
             s.requestedCall = null;
     }
-    // A soft block returns as a host tool error, but no execution took place.
+    // Both kinds of block can return a host tool error without executing the tool.
     // Match by tool name: intercept parameters is a schema, not the requested arguments.
+    const toolName = String(p.toolName ?? '');
     if (['tool_execution_result', 'tool_execution_error'].includes(ev.event) && !isExemptTool(p.toolName)
-        && (!s.softBlockedTool || s.softBlockedTool !== String(p.toolName ?? ''))) {
+        && (!s.softBlockedTool || s.softBlockedTool !== toolName)
+        && (!s.hardBlockedTool || s.hardBlockedTool !== toolName)) {
         const errText = typeof p.errorMessage === 'string' ? p.errorMessage : '';
         const hard = p.timedOut === true || /not allowed|Invalid tool invocation|Cannot access|Path is not a file/i.test(errText)
             || errText.trim().length > 0 || ev.event === 'tool_execution_error';
@@ -335,6 +337,7 @@ export function onToolLifecycle(ev: any): any {
             const hitTime = now - s.activeSince >= cfg.hardMs;
             if (hitRepeat || hitBudget || hitTime) {
                 s.budgetCalls += 1;
+                s.hardBlockedTool = toolName;
                 s.lastBlockReason = hitRepeat ? '重复调用' : hitBudget ? '超出单轮工具调用预算' : '超出单轮时间预算';
                 s.icRepeat = 0;
                 decision = { action: 'block', reason: s.lastBlockReason + '，本次调用已拦截。立即在 content 里回用户：已验证结果、未完成项、阻塞、可行下一步。不再调工具，不伪称完成。' };
@@ -346,7 +349,7 @@ export function onToolLifecycle(ev: any): any {
                     // nor in the repeat streak. Retrying starts a fresh streak.
                     s.icRepeat = 0;
                     s.icLastKey = '';
-                    s.softBlockedTool = String(p.toolName ?? '');
+                    s.softBlockedTool = toolName;
                     s.inFlight = s.inFlight.filter((k: any) => k !== key);
                     decision = { action: 'block', reason };
                 }

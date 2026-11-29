@@ -40,7 +40,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 上下文裁剪
 
-工具结果最占上下文。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短：保留开头 1200 码点 + 一个 33 码点的标记 + 结尾 400 码点。数据库里的原文不动，纯读时裁剪，所以每轮重建的还是同一批。
+工具结果最占上下文。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短：保留开头 1200 码点 + 一个 39 码点的标记 + 结尾 400 码点。数据库里的原文不动，纯读时裁剪，所以每轮重建的还是同一批。
 
 | 配置项 | 默认 | 含义 |
 |---|---|---|
@@ -49,9 +49,21 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 | `trimHeadChars` | 1200 | 保留开头多少码点 |
 | `trimTailChars` | 400 | 保留结尾多少码点 |
 
-- 触发裁剪就换一段前缀，缓存命中率掉一档。改 `head`/`tail` 必然立刻生效；只改 `max` 多数情况不会，除非它跨过了当前总量。
-- `head + 33 + tail > max` 是非法组合，会被静默回退成默认值——设置页已在前端拦住。
-- 稳态日志：`event=trim, cut=N, saved=M`——`N` 是裁掉的工具结果条数，`M` 是省下的字符数。日志按 4 MiB 轮转、只留 1 份旧档，回溯窗口约 3 小时。
+- 触发裁剪就换一段前缀，缓存命中率掉一档。改任一项都会让历史重新裁剪一次，代价与剩余历史长度成正比。
+- `head + 39 + tail > max` 是非法组合，设置页会拦下保存；绕过界面手改配置文件则裁剪静默跳过（`trimContent` 返回 `null`），不会写出超长标记。
+- 危险档（`head + tail < 200`）：一律用长标记（≤120 码点，含查 `operit2.sqlite` 的指引）；拼接后超 `max` 时回退短标记 `[已裁 N 字符｜原值可查库]`，不会静默不裁。
+- 需要历史原文时（模型侧也可用）：
+
+```bash
+ls /data/user/0/app.operit/files/runtime/identities/
+python3 - <<'P'
+import sqlite3
+DB='/data/user/0/app.operit/files/runtime/identities/<identity>/data/database/operit2.sqlite'
+c=sqlite3.connect('file:'+DB+'?mode=ro',uri=True)
+print(c.execute("select substr(content,1,500) from message_parts where content like '%关键词%' order by id desc limit 3").fetchall())
+P
+```
+- 稳态日志在插件自己的数据目录（**不在宿主 `logs/` 里**）：`<identity>/plugin_data/device/com.nyan.turn_guard/turn_guard-timeline.jsonl`，每行 `{"event":"trim","cut":N,"saved":M,"savedByTool":{...}}`。`N` 是裁掉的工具结果条数，`M` 是省下的字符数。环形保留最近 5 条（`RECENT_MAX`）并整文件覆盖写，进程重启即清空，文件恒定在 1 KB 以内。
 
 ## 常驻收敛规则（system prompt 层）
 
@@ -98,7 +110,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 安装
 
-1. 下载 Release 资产 `com.nyan.turn_guard-1.0.4.toolpkg`（v1.0.4 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
+1. 下载 Release 资产 `com.nyan.turn_guard-1.0.6.toolpkg`（v1.0.6 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
 2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值
 3. 换版时必须**沿用原文件名**并清掉解包缓存，否则宿主按签名判定「无变化」不会重载
 
@@ -122,6 +134,8 @@ node --check dist/guard.js   # 语法自检
 
 ## 更新记录
 
+- **1.0.6** 危险档标记统一为长标记，删掉「`saved >= 10000` 才给查库指引」——该分支从不触发，等于永远不给查法；放不下时回退短标记。设置页阈值文案改为「最小 39」并补「按当前首尾需 ≥ X」，空输入不再报「超过最大 0 字符」
+- **1.0.5** 设置页三处 UI：三档参数可手输、`min` 动态 = 标记 + 首尾、「保留开头/结尾」写明「0 = 全裁掉」；修 `TRIM_MARKER_LEN` 33→39（此前 `1200/400/1633` 能保存却静默不裁）
 - **1.0.4** 修设置页「相同失败」输入框为空：渲染点仍读旧字段 `errRepeatLimit`，与草稿/保存用的 `failWarnLimit` 不一致，填了也不会保存
 - **1.0.3** 设置页新增「上下文裁剪」卡：开关 + 三个数值可编辑，非法组合在前端拦截
 - **1.0.2** 软提醒与硬拦收尾统一为「在 content 里回用户一句」；删掉无实现的反向威胁「未报告则停止工具调用」

@@ -8,6 +8,9 @@ function __operit_render_compose_dsl(ctx) {
     return Screen(ctx);
 }
 
+// 必须与 src/trim.ts:9 的 TRIM_MARKER 码点数一致（当前 39）
+var TRIM_MARKER_LEN = 39;
+
 // 步进幅度：次数类阈值按 1 步进，毫秒类阈值按常用档位步进（避免用户手搓毫秒数）。
 var STEP = {
     softCalls: 1,
@@ -178,8 +181,13 @@ async function Screen(ctx) {
                     saving.set(false);
                     return;
                 }
-                if (tHead + 33 + tTail > tMax) {
-                    error.set("保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 33）= " + (tHead + tTail + 33) + " 字符，超过最大 " + tMax + " 字符；无法保存，请调整");
+                if (!(tMax >= TRIM_MARKER_LEN)) {
+                    error.set("阈值最小 " + TRIM_MARKER_LEN + " 字符（标记本身就这么长）；按当前首尾需 ≥ " + (tHead + TRIM_MARKER_LEN + tTail) + "，现为 " + tMax + "；无法保存");
+                    saving.set(false);
+                    return;
+                }
+                if (tHead + TRIM_MARKER_LEN + tTail > tMax) {
+                    error.set("保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 " + TRIM_MARKER_LEN + "）= " + (tHead + tTail + TRIM_MARKER_LEN) + " 字符，超过最大 " + tMax + " 字符；无法保存，请调整");
                     saving.set(false);
                     return;
                 }
@@ -311,8 +319,10 @@ async function Screen(ctx) {
         var tHead = Number(draft.value.trimHeadChars);
         var tTail = Number(draft.value.trimTailChars);
         if (Number.isFinite(tMax) && Number.isFinite(tHead) && Number.isFinite(tTail)) {
-            if (tHead + 33 + tTail > tMax) {
-                trimValidationError = "保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 33）= " + (tHead + tTail + 33) + " 字符，超过最大 " + tMax + " 字符；请调整";
+            if (!(tMax >= TRIM_MARKER_LEN)) {
+                trimValidationError = "阈值最小 " + TRIM_MARKER_LEN + " 字符（标记本身就这么长）；按当前首尾需 ≥ " + (tHead + TRIM_MARKER_LEN + tTail) + "，现为 " + tMax + "；请调高阈值";
+            } else if (tHead + TRIM_MARKER_LEN + tTail > tMax) {
+                trimValidationError = "保留首尾 " + tHead + " + " + tTail + " = " + (tHead + tTail) + " 字符（加标记 " + TRIM_MARKER_LEN + "）= " + (tHead + tTail + TRIM_MARKER_LEN) + " 字符，超过最大 " + tMax + " 字符；请调整";
             }
         }
     }
@@ -324,17 +334,42 @@ async function Screen(ctx) {
                 ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#F9F9F9", shape: { cornerRadius: 8 } }, [
                     ctx.UI.Column({ fillMaxWidth: true, padding: 10, spacing: 4 }, [
                         ctx.UI.Text({ text: "裁剪参数", style: "labelMedium", fontWeight: "bold" }),
-                        ctx.UI.Text({ text: "改保留大小时会触发一次缓存重建；只改阈值通常不会", style: "labelSmall", color: "#888888" }),
-                        stepRow("阈值", "trimMaxChars", 100, 300, " 字符", "工具输出超过此值才裁剪"),
-                        stepRow("保留开头", "trimHeadChars", 100, 0, " 字符", ""),
-                        stepRow("保留结尾", "trimTailChars", 100, 0, " 字符", "")
+                        ctx.UI.Text({ text: "任一项改动都会重新裁剪历史，触发一次缓存重建；历史越长代价越大", style: "labelSmall", color: "#888888" }),
+                        (function () {
+                            var draftHead = Number(draft.value.trimHeadChars) || 0;
+                            var draftTail = Number(draft.value.trimTailChars) || 0;
+                            var dynamicMin = TRIM_MARKER_LEN + draftHead + draftTail;
+                            var currentMax = Number(draft.value.trimMaxChars) || 0;
+                            var lifted = currentMax > 0 && currentMax < dynamicMin;
+                            return ctx.UI.Column({ fillMaxWidth: true, spacing: 4 }, [
+                                stepRow("阈值", "trimMaxChars", 100, dynamicMin, " 字符", "工具输出超过此值才裁剪；最小 " + TRIM_MARKER_LEN + "（标记长度），实际下限 = 标记 + 保留首尾"),
+                                lifted ? ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#FFF4E5", shape: { cornerRadius: 6 } }, [
+                                    ctx.UI.Row({ padding: 6, verticalAlignment: "center" }, [
+                                        ctx.UI.Text({ text: "⚠ 当前阈值 " + currentMax + " 低于下限 " + dynamicMin + "；保存会被拦截，请先调低首尾或调高阈值", style: "labelSmall", color: "#B26A00" })
+                                    ])
+                                ]) : ctx.UI.Spacer({ height: 0 }),
+                                stepRow("保留开头", "trimHeadChars", 100, 0, " 字符", "裁后保留前 N 字符；0 = 全裁掉"),
+                                stepRow("保留结尾", "trimTailChars", 100, 0, " 字符", "裁后保留后 N 字符；0 = 全裁掉")
+                            ]);
+                        })()
                     ])
                 ]),
                 trimValidationError ? ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#FFEBEE", shape: { cornerRadius: 8 } }, [
                     ctx.UI.Row({ padding: 8, verticalAlignment: "center" }, [
                         ctx.UI.Text({ text: "⚠ " + trimValidationError, style: "labelSmall", color: "#C62828" })
                     ])
-                ]) : ctx.UI.Spacer({ height: 0 })
+                ]) : ctx.UI.Spacer({ height: 0 }),
+                (function () {
+                    var draftHead = Number(draft.value.trimHeadChars) || 0;
+                    var draftTail = Number(draft.value.trimTailChars) || 0;
+                    var showWarning = (draftHead === 0 || draftTail === 0);
+                    return showWarning ? ctx.UI.Surface({ fillMaxWidth: true, containerColor: "#FFF4E5", shape: { cornerRadius: 8 } }, [
+                        ctx.UI.Column({ padding: 10, spacing: 2 }, [
+                            ctx.UI.Text({ text: "保留首尾为 0：模型上下文不再包含工具结果", style: "labelMedium", fontWeight: "bold", color: "#B26A00" }),
+                            ctx.UI.Text({ text: "当轮结果仍完整可见；下一轮需精确结果时查历史。缓存命中更高，但每次查证多一轮", style: "labelSmall", color: "#B26A00" })
+                        ])
+                    ]) : ctx.UI.Spacer({ height: 0 });
+                })()
             ]) : ctx.UI.Spacer({ height: 0 })
         ])
     ]));
