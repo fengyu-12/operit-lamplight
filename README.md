@@ -40,30 +40,46 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 上下文裁剪
 
-工具结果最占上下文，但真正烧钱的只有终端输出（本机实测占 `tool_result` 总字符的 88%）。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短，**只作用于 `super_admin:terminal`**：默认把整条换成一句标记（`head=0, tail=0`，标记含原文长度与查回指引）。`read_file`、`visit_web`、`operit_editor` 等其它工具结果，以及 `use_package` 加载的 skill 正文，原样保留。数据库里的原文不动，纯读时裁剪，所以每轮重建的还是同一批。
+工具结果最占上下文，但真正烧钱的只有终端输出（本机实测占 `tool_result` 总字符的 88%）。插件在 `after_prepare_history` 钩子上把**发送副本**里超长的 `TOOL_RESULT` 裁短，**只作用于 `super_admin:terminal`**。数据库原文不动，纯读时裁剪。
 
 | 配置项 | 默认 | 含义 |
 |---|---|---|
-| `trimEnabled` | `true` | 总开关，设置页「上下文裁剪」卡第一行 |
-| `trimMaxChars` | 500 | 总码点超过它才裁；≤500 的短结果原样保留 |
-| `trimHeadChars` | 0 | 保留开头多少码点；默认 0 |
-| `trimTailChars` | 0 | 保留结尾多少码点；默认 0 |
+| `trimEnabled` | `true` | 总开关 |
+| `trimMaxChars` | 500 | 总码点超过它才裁 |
+| `trimHeadChars` | 0 | 裁后保留开头几行；0 = 只留标记 |
+| `trimTailChars` | 0 | 仅计入阈值预算，当前版本不输出尾部 |
+| `trimHeadLines` | 4 | 残头最多取几行（仅代码默认，无 UI） |
+| `trimOnlyTools` | `['super_admin:terminal']` | 白名单，留空回退此默认值 |
+| `trimSkipTools` | `[]` | 排除项，优先于白名单 |
+
+### 两步剥离
+
+`TOOL_RESULT` 的 `content` 不是裸输出，是 **XML 外壳 + JSON 内层**：
+
+```text
+<tool_result name=... status=...><content>{"execution_id":...,"output":["..."],"result":{...}}</content></tool_result>
+```
+
+`unwrapTerminal()` 先剥 XML 壳、再 `JSON.parse` 取 `output.join('')`。不剥的话没有真换行，任何「按行取残头」都会失效。剥壳失败（形状不认识、解析报错、结果为空）一律**回退原串**——剥错比不剥严重，错内容会被存盘并被 recall 取回。
+
+### 标记与取回
+
+裁剪后替换为 `[已裁 N 字符·terminal]`，`N` 为剥离后码点数，标记独占一行。
+
+需要原文时用 `turn_guard_recall`：
+
+- `turn_guard_recall()` — 取最近一次被裁的原文
+- `turn_guard_recall('关键词')` — 在最近 8 条里倒序匹配命令
+
+原文在裁剪时同步落盘到 `<getLocalDataDir()>/trim-cache/`（`index.json` + `<id>.txt`），**只存 terminal**，滚动保留 8 条。
+
+### 阈值约束
+
+`trimMaxChars ≥ trimHeadChars + trimTailChars + 60`（60 是标记预留长度）。非法组合前端拦保存；绕过界面手改配置文件则整组不采用，保留原值——不会静默把裁剪全关。
 
 - 触发裁剪就换一段前缀，缓存命中率掉一档。改任一项都会让历史重新裁剪一次，代价与剩余历史长度成正比。
-- `head + 39 + tail > max` 是非法组合，设置页会拦下保存；绕过界面手改配置文件则裁剪静默跳过（`trimContent` 返回 `null`），不会写出超长标记。
-- 危险档（`head + tail < 200`）：一律用长标记（≤120 码点，含查 `operit2.sqlite` 的指引）；拼接后超 `max` 时回退短标记 `[已裁 N 字符｜原值可查库]`，不会静默不裁。
-- 需要历史原文时（模型侧也可用）：
+- 稳态日志在插件自己的数据目录（**不在宿主 `logs/` 里**）：`<identity>/plugin_data/device/com.nyan.turn_guard/turn_guard-timeline.jsonl`，每行 `{"event":"trim","cut":N,"saved":M,"savedByTool":{...}}`。
 
-```bash
-ls /data/user/0/app.operit/files/runtime/identities/
-python3 - <<'P'
-import sqlite3
-DB='/data/user/0/app.operit/files/runtime/identities/<identity>/data/database/operit2.sqlite'
-c=sqlite3.connect('file:'+DB+'?mode=ro',uri=True)
-print(c.execute("select substr(content,1,500) from message_parts where content like '%关键词%' order by id desc limit 3").fetchall())
-P
-```
-- 稳态日志在插件自己的数据目录（**不在宿主 `logs/` 里**）：`<identity>/plugin_data/device/com.nyan.turn_guard/turn_guard-timeline.jsonl`，每行 `{"event":"trim","cut":N,"saved":M,"savedByTool":{...}}`。`N` 是裁掉的工具结果条数，`M` 是省下的字符数。环形保留最近 5 条（`RECENT_MAX`）并整文件覆盖写，进程重启即清空，文件恒定在 1 KB 以内。
 
 ## 常驻收敛规则（system prompt 层）
 
@@ -105,13 +121,17 @@ P
 - **软提醒拦得住工具，拦不住决心**。它保证那句话送到模型眼前，但模型是否照做仍看它自己。
 - **硬失败的实际覆盖范围**：权限拒绝、参数非法、执行异常能计入；**超时目前计入不了**（`bash` 的前台超时是把命令转后台，对宿主不算失败）。
 - **硬拦自身产生的 tool error 会被计入硬失败链**（已知缺陷，待修）。
-- **拦截期间配置工具仍可用**：`turn_guard_config` / `turn_guard_status` 是白名单豁免的。
+- **拦截期间配置工具仍可用**：`turn_guard_config` / `turn_guard_status` / `turn_guard_recall` 是白名单豁免的。
+
 - **计数按会话分开**；不统计工具内部的嵌套调用。
+- **recall 缓存滚动 8 条**：超过 8 次的旧原文会被淘汰，需要更早的内容只能查库。
+- **`trim-cache` 含原文**：`.txt` 里可能有 token、路径等敏感内容，因此只保留最近 8 条且不进备份。
+- **`trimHeadLines` 无 UI**：仅代码默认 4 行，要改需手改 `config.json` 后 `disable → enable`。
 
 ## 安装
 
-1. 下载 Release 资产 `com.nyan.turn_guard-1.0.7.toolpkg`（v1.0.7 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
-2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值
+1. 下载 Release 资产 `com.nyan.turn_guard-1.0.8.toolpkg`（v1.0.8 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
+2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值（三张主卡可折叠，标题行显示当前关键值；折叠状态即时记住，与「保存」无关）
 3. 换版时必须**沿用原文件名**并清掉解包缓存，否则宿主按签名判定「无变化」不会重载
 
 ## 开发与构建
@@ -134,6 +154,7 @@ node --check dist/guard.js   # 语法自检
 
 ## 更新记录
 
+- **1.0.8** 裁剪重做四件：① `TOOL_RESULT` 是「XML 外壳 + JSON 内层」，新增 `unwrapTerminal()` 两步剥离，剥壳后才有真换行、按行取残头才生效；② 标记改为 `[已裁 N 字符·terminal]`，删掉硬编码查库指引与「上轮」这类相对时间词；③ 新增 `turn_guard_recall` 工具，裁剪时把原文落盘到 `trim-cache/`（滚动 8 条），可按命令关键词取回——不再需要模型查数据库；④ 修 `trimOnlyTools` 三处漏接（`DEFAULTS`/`clampConfig`/`getTrimConfig`），并把空数组语义从「不限制」改为「回退默认白名单」——旧语义会让 `read_file` 正文也被压成标记。另修阈值整组校验：非法组合保留原值而非三键齐删，避免裁剪静默全关。
 - **1.0.7** 裁剪范围收窄为白名单：只裁 `super_admin:terminal`，其余工具结果与 `use_package` 的 skill 正文原样保留；新增 `trimOnlyTools` 配置（缺省 `['super_admin:terminal']`，留空数组恢复旧行为）。依据：本机 1,518 条工具结果中 terminal 占 88% 字符，而代码、文档、规则类内容跨轮有价值
 - **1.0.6** 危险档标记统一为长标记，删掉「`saved >= 10000` 才给查库指引」——该分支从不触发，等于永远不给查法；放不下时回退短标记。设置页阈值文案改为「最小 39」并补「按当前首尾需 ≥ X」，空输入不再报「超过最大 0 字符」
 - **1.0.5** 设置页三处 UI：三档参数可手输、`min` 动态 = 标记 + 首尾、「保留开头/结尾」写明「0 = 全裁掉」；修 `TRIM_MARKER_LEN` 33→39（此前 `1200/400/1633` 能保存却静默不裁）

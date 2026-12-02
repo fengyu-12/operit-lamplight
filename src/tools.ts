@@ -1,7 +1,7 @@
 /* METADATA
 {
   "name": "turn_guard",
-  "version": "0.9.3",
+  "version": "1.0.8",
   "display_name": { "zh": "灯火阑珊", "en": "Turn Guard" },
   "description": {
     "zh": "对单轮任务做收敛判定：调用次数、同参重复、连续失败三路计数，超阈值时提醒或拦截，并按原因给出对应的收尾指令。",
@@ -15,7 +15,7 @@
       "advice": true,
       "parameters": [],
       "description": {
-        "zh": "【常驻】收敛守卫已启用，阈值与开关见「灯火阑珊设置」。完整规则自 0.9.0 起改由 system prompt 层注入，此处仅保留入口提示。",
+        "zh": "【常驻】收敛守卫已启用，阈值与开关见「灯火阑珊设置」。",
         "en": "Persistent convergence guard; thresholds live in the Lamplight settings. Since 0.9.0 the full rules are injected through the system prompt layer, so this entry only keeps a pointer."
       }
     },
@@ -52,12 +52,32 @@
           "required": false
         }
       ]
+    },
+    {
+      "name": "turn_guard_recall",
+      "display": { "label": { "zh": "灯火阑珊回放", "en": "Turn guard recall" }, "icon": "history" },
+      "description": {
+        "zh": "取回被裁 terminal 原文；省略 command 取最近一次",
+        "en": "Retrieve trimmed terminal output; omit command to get the most recent"
+      },
+      "parameters": [
+        {
+          "name": "command",
+          "type": "string",
+          "description": {
+            "zh": "命令关键词（可选）",
+            "en": "Command keyword (optional)"
+          },
+          "required": false
+        }
+      ]
     }
   ]
 }
 */
 
 import { readStatus, getConfig, setConfig, resetConfig } from './guard'
+import * as recall from './recall'
 
 /** 返回当前计数器；供 package exec 验收，不产生副作用。 */
 export async function turn_guard_status() {
@@ -82,4 +102,12 @@ export async function turn_guard_config(args: { action?: string; patch?: Record<
     } catch (e) { return { ok: false, error: String(e), config: await getConfig() } }
   }
   return { ok: false, error: "action 必须是 get / set / reset 之一", config: await getConfig() }
+}
+
+/** 取回被裁 terminal 原文。宿主可能以对象（{command}）或裸字符串调用，两种都兼容。 */
+export async function turn_guard_recall(args?: { command?: string } | string) {
+  const cmd = typeof args === 'string'
+    ? args
+    : (args && typeof args === 'object' ? (args as any).command : undefined)
+  return recall.turn_guard_recall(cmd)
 }

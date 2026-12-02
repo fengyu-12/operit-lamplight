@@ -2,6 +2,7 @@
 import { onToolLifecycle, onToolPrompt, onSystemPrompt, onChatMessage, flushEvents, readStatus } from './guard'
 import { getTrimConfig, recordTrimStats } from './guard'
 import trim = require('./trim')
+import * as recall from './recall'
 import settingsScreen from './ui/settings/index.ui.js'
 
 /** 工具生命周期钩子：必须是导出的具名函数引用（宿主硬约束，不能写内联箭头）。 */
@@ -38,6 +39,8 @@ export function turnGuardHistory(ev: any) {
     if (!out) return null
 
     const stats = { cut: 0, saved: 0, savedByTool: Object.create(null) as Record<string, number> }
+    const written: recall.RecallEntry[] = []
+    const chatId = typeof p.chatId === 'string' ? p.chatId : ''
     for (let i = 0; i < turns.length; i++) {
       if (out[i] === turns[i]) continue
       const saved = trim.codePointLength(turns[i].content as string) - trim.codePointLength((out[i] as any).content as string)
@@ -45,7 +48,20 @@ export function turnGuardHistory(ev: any) {
       stats.cut += 1
       stats.saved += saved
       stats.savedByTool[toolName] = (stats.savedByTool[toolName] ?? 0) + saved
+      // 只缓存「真正被裁」的条目；仅剥壳、正文仍完整的不进缓存，否则会抢占无参 recall 的最近一条。
+      if (!recall.TRIMMED_RE.test(String((out[i] as any).content || ''))) continue
+      written.push({
+        content: trim.isTerminalTool(toolName)
+          ? trim.unwrapTerminal(turns[i].content as string, toolName)
+          : String(turns[i].content ?? ''),
+        toolName,
+        command: recall.extractParam(turns as any, i),
+        at: Date.now(),
+        chatId,
+      })
     }
+    // 一批可能超过 8 条，取最新的 8 条（历史顺序旧→新，保留末尾）
+    if (written.length) recall.persistBatch(written.slice(-8)).catch(() => { /* best effort */ })
     recordTrimStats(stats)
     return out
   } catch (e) {

@@ -14,7 +14,6 @@ exports.onSystemPrompt = onSystemPrompt;
 exports.recordTrimStats = recordTrimStats;
 exports.flushEvents = flushEvents;
 exports.readStatus = readStatus;
-const trim = require("./trim");
 exports.DEFAULTS = {
     softCalls: 8,
     softMs: 5 * 60000,
@@ -30,10 +29,13 @@ exports.DEFAULTS = {
     adviceEnabled: true,
     warn: true,
     trimEnabled: true,
-    trimMaxChars: 2000,
-    trimHeadChars: 1200,
-    trimTailChars: 400,
+    trimMaxChars: 500,
+    trimHeadChars: 0,
+    trimTailChars: 0,
     trimSkipTools: [],
+    trimOnlyTools: ['super_admin:terminal'],
+    trimHeadLines: 4,
+    uiFold: {}, // 设置页卡片折叠态
 };
 const cfg = { ...exports.DEFAULTS };
 const states = new Map();
@@ -44,7 +46,7 @@ const RECENT_MAX = 5;
 // ===== v0.6.0：元工具白名单 =====
 // 配置/状态工具只读写本地配置与计数器，不产生外部副作用；
 // 它们若也被自身预算拦住，硬停后就无法自救（改配置也调不动）。
-const EXEMPT_TOOLS = ['turn_guard_config', 'turn_guard_status'];
+const EXEMPT_TOOLS = ['turn_guard_config', 'turn_guard_status', 'turn_guard_recall'];
 function isExemptTool(name) {
     const n = String(name || '');
     const tail = n.indexOf(':') >= 0 ? n.slice(n.lastIndexOf(':') + 1) : n;
@@ -58,7 +60,7 @@ function clampConfig(raw, base = {}) {
     if (!raw || typeof raw !== 'object')
         return base;
     const out = { ...base };
-    const nums = ['softCalls', 'softMs', 'hardCalls', 'hardMs', 'idleResetMs', 'activeResetMs', 'repeatLimit', 'errRepeatLimit', 'failWarnLimit', 'trimMaxChars', 'trimHeadChars', 'trimTailChars'];
+    const nums = ['softCalls', 'softMs', 'hardCalls', 'hardMs', 'idleResetMs', 'activeResetMs', 'repeatLimit', 'errRepeatLimit', 'failWarnLimit', 'trimHeadLines'];
     for (const k of nums) {
         const v = raw[k];
         const min = k === 'softMs' || k === 'trimHeadChars' || k === 'trimTailChars' ? 0 : 1;
@@ -73,18 +75,40 @@ function clampConfig(raw, base = {}) {
         if (typeof v === 'boolean')
             out[k] = v;
     }
+    if (raw && typeof raw.uiFold === 'object' && !Array.isArray(raw.uiFold)) {
+        const foldOut = {};
+        for (const k of ['behavior', 'trim', 'quota', 'repeat']) {
+            const v = raw.uiFold[k];
+            if (typeof v === 'boolean')
+                foldOut[k] = v;
+        }
+        out.uiFold = foldOut;
+    }
     if (Object.prototype.hasOwnProperty.call(raw, 'trimSkipTools')) {
         const names = Array.isArray(raw.trimSkipTools) ? raw.trimSkipTools : [];
         out.trimSkipTools = Array.from(new Set(names.filter((name) => typeof name === 'string' && name.length <= 200))).slice(0, 50);
     }
-    const head = out.trimHeadChars ?? exports.DEFAULTS.trimHeadChars;
-    const tail = out.trimTailChars ?? exports.DEFAULTS.trimTailChars;
-    const max = out.trimMaxChars ?? exports.DEFAULTS.trimMaxChars;
-    if (head + trim.codePointLength(trim.TRIM_MARKER) + tail > max) {
-        delete out.trimHeadChars;
-        delete out.trimTailChars;
-        delete out.trimMaxChars;
+    if (Object.prototype.hasOwnProperty.call(raw, 'trimOnlyTools')) {
+        const names = Array.isArray(raw.trimOnlyTools) ? raw.trimOnlyTools : [];
+        const cleaned = Array.from(new Set(names.filter((n) => typeof n === 'string' && n.length <= 200))).slice(0, 50);
+        // 空数组 = 未配置，回退默认白名单（只裁 terminal）。
+        // 不可解释成「不限制」：那会把 read_file / operit_editor 的正文一起压成标记，
+        // 模型直接看不到文件内容。想排除某工具用 trimSkipTools，想整体关用 trimEnabled。
+        out.trimOnlyTools = cleaned.length > 0 ? cleaned : exports.DEFAULTS.trimOnlyTools.slice();
     }
+    const TRIM_MARKER_RESERVED = 60;
+    const h = Number.isSafeInteger(raw.trimHeadChars) && raw.trimHeadChars >= 0
+        ? raw.trimHeadChars : (out.trimHeadChars ?? exports.DEFAULTS.trimHeadChars);
+    const t = Number.isSafeInteger(raw.trimTailChars) && raw.trimTailChars >= 0
+        ? raw.trimTailChars : (out.trimTailChars ?? exports.DEFAULTS.trimTailChars);
+    const m = Number.isSafeInteger(raw.trimMaxChars) && raw.trimMaxChars >= 1
+        ? raw.trimMaxChars : (out.trimMaxChars ?? exports.DEFAULTS.trimMaxChars);
+    if (m >= h + t + TRIM_MARKER_RESERVED) {
+        out.trimHeadChars = h;
+        out.trimTailChars = t;
+        out.trimMaxChars = m;
+    }
+    // 非法 → 不动 out，自然保留 base
     return out;
 }
 function configPath() {
@@ -123,8 +147,8 @@ async function getConfig() {
     return { ...cfg };
 }
 function getTrimConfig() {
-    const { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools } = cfg;
-    return { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools };
+    const { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools, trimOnlyTools, trimHeadLines } = cfg;
+    return { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools, trimOnlyTools, trimHeadLines };
 }
 /** 工具侧 set：合并补丁、写盘、立即应用到内存态 cfg（无需重装/重启）。 */
 async function setConfig(patch) {
@@ -132,15 +156,29 @@ async function setConfig(patch) {
     try {
         const path = configPath();
         const exists = await Tools.Files.exists(path);
-        const base = exists.exists ? clampConfig(JSON.parse((await Tools.Files.read(path)).content)) : {};
-        const next = { ...exports.DEFAULTS, ...clampConfig(patch, base) };
+        const diskRaw = exists.exists ? JSON.parse((await Tools.Files.read(path)).content) : {};
+        const base = exists.exists ? clampConfig(diskRaw) : {};
+        const patched = clampConfig(patch, base);
+        const next = { ...exports.DEFAULTS, ...patched };
+        // 磁盘组被整组校验判非法、且本次 patch 没显式改这三键时，原样保留磁盘值，不被 DEFAULTS 覆盖
+        const trimKeys = ['trimMaxChars', 'trimHeadChars', 'trimTailChars'];
+        const diskTrimKeys = trimKeys.filter(k => Object.prototype.hasOwnProperty.call(diskRaw ?? {}, k));
+        const patchTrimKeys = trimKeys.filter(k => Object.prototype.hasOwnProperty.call(patch ?? {}, k));
+        // clampConfig 会给非法单值回落默认值，判定磁盘组时还要检查原值是否通过校验。
+        const diskTrimInvalid = diskTrimKeys.length > 0 && (trimKeys.some(k => base[k] === undefined) ||
+            diskTrimKeys.some(k => base[k] !== diskRaw[k]));
+        if (diskTrimInvalid && patchTrimKeys.length === 0) {
+            for (const k of trimKeys)
+                next[k] = diskRaw[k];
+        }
         const dir = ToolPkg.getConfigDir().replace(/\/$/, '');
         await Tools.Files.mkdir(dir, true);
         const result = await Tools.Files.write(configPath(), JSON.stringify(next, null, 2), false);
         if (!result.operation.successful)
             throw new Error('config write failed');
         const verified = { ...exports.DEFAULTS, ...clampConfig(JSON.parse((await Tools.Files.read(path)).content)) };
-        if (Object.keys(next).some(k => k === 'trimSkipTools'
+        const verifiedKeys = Object.keys(next).filter(k => !trimKeys.includes(k) || patchTrimKeys.includes(k));
+        if (verifiedKeys.some(k => (k === 'trimSkipTools' || k === 'trimOnlyTools' || k === 'uiFold')
             ? JSON.stringify(verified[k]) !== JSON.stringify(next[k])
             : verified[k] !== next[k]))
             throw new Error('config read-back mismatch');
@@ -404,6 +442,7 @@ function persistentAdvice() {
         '同一工具同一参数反复调用视为原地打转，启用硬拦截时会按阻塞处理。',
         '启用硬拦截且达到调用或时长上限时，工具调用会被拒绝；请直接收尾并说明已验证结果、未完成项、阻塞与可行下一步。',
         '触发式软提醒在 content 里回用户一句后继续原任务：它不是错误、不计失败，后续调用正常放行。',
+        '历史中的「已裁 N 字符」标记表示该处 terminal 输出被压缩；用 turn_guard_recall(command) 取回原文（省略 command 则取最近一次被裁的）。当轮新产生的输出始终完整，不要为此重跑同一命令。',
         '具体阈值与开关见「灯火阑珊设置」。',
         '用户发来新消息即视为新一轮，重新计数。',
         PERSISTENT_END,

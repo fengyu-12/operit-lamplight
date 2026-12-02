@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -14,6 +47,7 @@ exports.status = status;
 const guard_1 = require("./guard");
 const guard_2 = require("./guard");
 const trim = require("./trim");
+const recall = __importStar(require("./recall"));
 const index_ui_js_1 = __importDefault(require("./ui/settings/index.ui.js"));
 /** 工具生命周期钩子：必须是导出的具名函数引用（宿主硬约束，不能写内联箭头）。 */
 function turnGuardLifecycle(ev) {
@@ -48,6 +82,8 @@ function turnGuardHistory(ev) {
         if (!out)
             return null;
         const stats = { cut: 0, saved: 0, savedByTool: Object.create(null) };
+        const written = [];
+        const chatId = typeof p.chatId === 'string' ? p.chatId : '';
         for (let i = 0; i < turns.length; i++) {
             if (out[i] === turns[i])
                 continue;
@@ -56,7 +92,22 @@ function turnGuardHistory(ev) {
             stats.cut += 1;
             stats.saved += saved;
             stats.savedByTool[toolName] = (stats.savedByTool[toolName] ?? 0) + saved;
+            // 只缓存「真正被裁」的条目；仅剥壳、正文仍完整的不进缓存，否则会抢占无参 recall 的最近一条。
+            if (!recall.TRIMMED_RE.test(String(out[i].content || '')))
+                continue;
+            written.push({
+                content: trim.isTerminalTool(toolName)
+                    ? trim.unwrapTerminal(turns[i].content, toolName)
+                    : String(turns[i].content ?? ''),
+                toolName,
+                command: recall.extractParam(turns, i),
+                at: Date.now(),
+                chatId,
+            });
         }
+        // 一批可能超过 8 条，取最新的 8 条（历史顺序旧→新，保留末尾）
+        if (written.length)
+            recall.persistBatch(written.slice(-8)).catch(() => { });
         (0, guard_2.recordTrimStats)(stats);
         return out;
     }

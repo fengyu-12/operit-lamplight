@@ -2,7 +2,7 @@
 /* METADATA
 {
   "name": "turn_guard",
-  "version": "0.9.3",
+  "version": "1.0.8",
   "display_name": { "zh": "灯火阑珊", "en": "Turn Guard" },
   "description": {
     "zh": "对单轮任务做收敛判定：调用次数、同参重复、连续失败三路计数，超阈值时提醒或拦截，并按原因给出对应的收尾指令。",
@@ -16,7 +16,7 @@
       "advice": true,
       "parameters": [],
       "description": {
-        "zh": "【常驻】收敛守卫已启用，阈值与开关见「灯火阑珊设置」。完整规则自 0.9.0 起改由 system prompt 层注入，此处仅保留入口提示。",
+        "zh": "【常驻】收敛守卫已启用，阈值与开关见「灯火阑珊设置」。",
         "en": "Persistent convergence guard; thresholds live in the Lamplight settings. Since 0.9.0 the full rules are injected through the system prompt layer, so this entry only keeps a pointer."
       }
     },
@@ -53,14 +53,68 @@
           "required": false
         }
       ]
+    },
+    {
+      "name": "turn_guard_recall",
+      "display": { "label": { "zh": "灯火阑珊回放", "en": "Turn guard recall" }, "icon": "history" },
+      "description": {
+        "zh": "取回被裁 terminal 原文；省略 command 取最近一次",
+        "en": "Retrieve trimmed terminal output; omit command to get the most recent"
+      },
+      "parameters": [
+        {
+          "name": "command",
+          "type": "string",
+          "description": {
+            "zh": "命令关键词（可选）",
+            "en": "Command keyword (optional)"
+          },
+          "required": false
+        }
+      ]
     }
   ]
 }
 */
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.turn_guard_status = turn_guard_status;
 exports.turn_guard_config = turn_guard_config;
+exports.turn_guard_recall = turn_guard_recall;
 const guard_1 = require("./guard");
+const recall = __importStar(require("./recall"));
 /** 返回当前计数器；供 package exec 验收，不产生副作用。 */
 async function turn_guard_status() {
     return (0, guard_1.readStatus)();
@@ -86,4 +140,11 @@ async function turn_guard_config(args) {
         }
     }
     return { ok: false, error: "action 必须是 get / set / reset 之一", config: await (0, guard_1.getConfig)() };
+}
+/** 取回被裁 terminal 原文。宿主可能以对象（{command}）或裸字符串调用，两种都兼容。 */
+async function turn_guard_recall(args) {
+    const cmd = typeof args === 'string'
+        ? args
+        : (args && typeof args === 'object' ? args.command : undefined);
+    return recall.turn_guard_recall(cmd);
 }
