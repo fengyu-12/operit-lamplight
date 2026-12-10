@@ -2,7 +2,7 @@
 /* METADATA
 {
   "name": "turn_guard",
-  "version": "1.1.1",
+  "version": "1.2.1",
   "display_name": { "zh": "灯火阑珊", "en": "Turn Guard" },
   "description": {
     "zh": "对单轮任务做收敛判定：调用次数、同参重复、连续失败三路计数，超阈值时提醒或拦截，并按原因给出对应的收尾指令。",
@@ -77,12 +77,28 @@
       "name": "bg_arm",
       "display": { "label": { "zh": "后台到点提醒", "en": "Arm background deadline" }, "icon": "timer" },
       "description": {
-        "zh": "为后台任务设置一次性到点检查（minutes 分钟后提醒一次），不设则只等完成通知。任务文件放在插件配置目录 com.nyan.turn_guard/bg/<name>/：启动时先写 cmd、pid、log、status.json{startedAt}，再调用本工具；脚本结束时把退出码写进 done。插件只观察、只提醒，绝不 kill 任务。",
-        "en": "Arms a one-shot deadline check for a background job. Job files live under the plugin config dir bg/<name>/: write cmd, pid, log, status.json{startedAt} before calling; the script writes its exit code into done. The plugin only observes and never kills the job."
+        "zh": "为后台任务设置一次性到点检查。N 分钟后提醒一次（可选）；省略 minutes 则只在完成 / 进程消失时通知。taskDir 可指定任务根，也可在配置中设置 bgRoot。",
+        "en": "Arms a one-shot deadline check for a background job. Use taskDir or configured bgRoot as the task root."
       },
       "parameters": [
         { "name": "name", "type": "string", "description": { "zh": "任务名", "en": "Job name" }, "required": true },
-        { "name": "minutes", "type": "number", "description": { "zh": "多少分钟后提醒", "en": "Minutes until the check" }, "required": true }
+        { "name": "minutes", "type": "number", "description": { "zh": "N 分钟后提醒一次（可选）；省略则只在完成或进程消失时通知", "en": "Remind once after N minutes (optional); omit to notify only when complete or the process disappears" }, "required": false },
+        { "name": "taskDir", "type": "string", "description": { "zh": "任务根目录（可选；也可用配置项 bgRoot）", "en": "Task root directory (optional; can also be configured as bgRoot)" }, "required": false }
+      ]
+    },
+    {
+      "name": "bg_start",
+      "display": { "label": { "zh": "启动后台任务", "en": "Start background job" }, "icon": "play" },
+      "description": {
+        "zh": "创建后台任务目录、启动命令並挂接完成通知，可选设置到点提醒。插件只观察不干预。",
+        "en": "Creates a background job, starts its command, and registers completion monitoring with an optional deadline. The plugin observes without intervention."
+      },
+      "parameters": [
+        { "name": "name", "type": "string", "description": { "zh": "任务名", "en": "Job name" }, "required": true },
+        { "name": "cmd", "type": "string", "description": { "zh": "要运行的命令", "en": "Command to run" }, "required": true },
+        { "name": "minutes", "type": "number", "description": { "zh": "N 分钟后提醒一次（可选）", "en": "Remind once after N minutes (optional)" }, "required": false },
+        { "name": "cwd", "type": "string", "description": { "zh": "命令的工作目录（可选；不传则用宿主默认）", "en": "Working directory for the command (optional; defaults to host default)" }, "required": false },
+        { "name": "taskDir", "type": "string", "description": { "zh": "任务根目录（可选；也可用配置项 bgRoot）", "en": "Task root directory (optional; can also be configured as bgRoot)" }, "required": false }
       ]
     }
   ]
@@ -123,14 +139,19 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.bg_arm = bg_arm;
+exports.bg_start = bg_start;
 exports.turn_guard_status = turn_guard_status;
 exports.turn_guard_config = turn_guard_config;
 exports.turn_guard_recall = turn_guard_recall;
 const guard_1 = require("./guard");
 const recall = __importStar(require("./recall"));
 const notify_tools_1 = require("./notify-tools");
+const notify_tools_2 = require("./notify-tools");
 function bg_arm(args) {
     return (0, notify_tools_1.bg_arm)(args);
+}
+function bg_start(args) {
+    return (0, notify_tools_2.bg_start)(args);
 }
 /** 返回当前计数器；供 package exec 验收，不产生副作用。 */
 async function turn_guard_status() {

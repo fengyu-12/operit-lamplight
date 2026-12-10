@@ -130,7 +130,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 安装
 
-1. 下载 Release 资产 `com.nyan.turn_guard-1.1.1.toolpkg`（v1.1.1 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
+1. 下载 Release 资产 `com.nyan.turn_guard-1.2.2.toolpkg`（v1.2.2 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
 2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值（三张主卡可折叠，标题行显示当前关键值；折叠状态即时记住，与「保存」无关）
 3. 换版时必须**沿用原文件名**并清掉解包缓存，否则宿主按签名判定「无变化」不会重载
 
@@ -154,6 +154,9 @@ node --check dist/guard.js   # 语法自检
 
 ## 更新记录
 
+- **1.2.2** 修复 `bg_start` 的哨兵写入：`done` 曾写成空行，导致任务完成被误判「进程消失」。根因是 `sh -c "…"` 的双引号会再展开一层变量，退出码要用两层转义才能到内层脚本
+- **1.2.1** `bg_start` 支持 `taskDir`（跨平台任务根，插件内不含任何平台路径字面量）；`bg_arm` 与 `bg_start` 共用同一条解析链（参数 → 配置 `bgRoot` → 报错）；任务路径用手写 join，不依赖 Node 的 `path`
+- **1.2.0** 新增 `bg_start` 一键挂任务；`bg_arm` 的 `minutes` 改为可选（省略则只在完成 / 进程消失时通知）；`bg/` 里已完成任务 24 小时后自动回收；新增插件 Logo；常驻文案去掉「预计超过 2 分钟」的划线与命令式措辞
 - **1.1.1** 常驻文案补后台任务指引：任务预计超过 2 分钟时提示先落 `cmd/pid/log/status.json` 再调 `bg_arm` 挂到点提醒，并说明完成 / 进程消失 / 到点都会自动通知，无需轮询；「自带工具」清单补上 `bg_arm`
 - **1.1.0** 并入后台任务看护（原独立包 `bg_notify` 的正式实现）：新增唯一工具 `bg_arm(name, minutes)` 给任务挂一次性到点提醒；三段判定共用同一 `notified` 标记——完成 → 进程消失（以 `/proc/<pid>/cmdline` 前 30 字符匹配防止 pid 复用误判）→ 到点检查（**只提醒，绝不 kill 任务**）；同一 tick 多个任务待发合并成一条通知。投递双通道：会话空闲由 interval 每 15 秒重试唤醒，用户发言时在 `before_send_to_model` 注入一条 `SYSTEM` 轮，界面不出现气泡正文
 - **1.0.9** 修复尾部保留不生效：`trim.ts` 恢复 `head + 标记 + tail` 拼接，按行取尾并按字符封顶，超预算时收缩尾部而非放弃裁剪

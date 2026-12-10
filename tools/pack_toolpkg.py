@@ -24,6 +24,15 @@ def main():
         root, 'artifacts', f"{man['toolpkg_id']}-{man['version']}.toolpkg")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     entries = ['manifest.json']
+    # manifest.resources: 把声明的资源文件一并打进包（例如 resources/logo.jpg）
+    for res in man.get('resources') or []:
+        if not isinstance(res, dict) or not isinstance(res.get('path'), str):
+            continue
+        rel = res['path'].lstrip('./')
+        if os.path.isfile(os.path.join(root, rel)):
+            entries.append(rel)
+        else:
+            print(f'WARN: resources 文件不存在: {rel}', file=sys.stderr)
     for cur, dirs, files in os.walk(os.path.join(root, 'dist')):
         dirs.sort()
         for f in sorted(files):

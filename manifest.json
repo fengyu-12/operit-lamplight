@@ -2,7 +2,7 @@
   "schema_version": 1,
   "api_version": "2.0.0",
   "toolpkg_id": "com.nyan.turn_guard",
-  "version": "1.1.1",
+  "version": "1.2.2",
   "author": [
     "nyan"
   ],
@@ -21,6 +21,13 @@
       "id": "turn_guard",
       "entry": "dist/tools.js",
       "enabled_by_default": true
+    }
+  ],
+  "logo": "package_logo",
+  "resources": [
+    {
+      "key": "package_logo",
+      "path": "resources/logo.jpg"
     }
   ]
 }
