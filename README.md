@@ -47,7 +47,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 | `trimEnabled` | `true` | 总开关 |
 | `trimMaxChars` | 500 | 总码点超过它才裁 |
 | `trimHeadChars` | 0 | 裁后保留开头几行；0 = 只留标记 |
-| `trimTailChars` | 0 | 仅计入阈值预算，当前版本不输出尾部 |
+| `trimTailChars` | 0 | 默认输出尾部，最多保留 N 字符；超预算时收缩尾部 |
 | `trimHeadLines` | 4 | 残头最多取几行（仅代码默认，无 UI） |
 | `trimOnlyTools` | `['super_admin:terminal']` | 白名单，留空回退此默认值 |
 | `trimSkipTools` | `[]` | 排除项，优先于白名单 |
@@ -130,7 +130,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 安装
 
-1. 下载 Release 资产 `com.nyan.turn_guard-1.0.8.toolpkg`（v1.0.8 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
+1. 下载 Release 资产 `com.nyan.turn_guard-1.1.1.toolpkg`（v1.1.1 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
 2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值（三张主卡可折叠，标题行显示当前关键值；折叠状态即时记住，与「保存」无关）
 3. 换版时必须**沿用原文件名**并清掉解包缓存，否则宿主按签名判定「无变化」不会重载
 
@@ -154,6 +154,9 @@ node --check dist/guard.js   # 语法自检
 
 ## 更新记录
 
+- **1.1.1** 常驻文案补后台任务指引：任务预计超过 2 分钟时提示先落 `cmd/pid/log/status.json` 再调 `bg_arm` 挂到点提醒，并说明完成 / 进程消失 / 到点都会自动通知，无需轮询；「自带工具」清单补上 `bg_arm`
+- **1.1.0** 并入后台任务看护（原独立包 `bg_notify` 的正式实现）：新增唯一工具 `bg_arm(name, minutes)` 给任务挂一次性到点提醒；三段判定共用同一 `notified` 标记——完成 → 进程消失（以 `/proc/<pid>/cmdline` 前 30 字符匹配防止 pid 复用误判）→ 到点检查（**只提醒，绝不 kill 任务**）；同一 tick 多个任务待发合并成一条通知。投递双通道：会话空闲由 interval 每 15 秒重试唤醒，用户发言时在 `before_send_to_model` 注入一条 `SYSTEM` 轮，界面不出现气泡正文
+- **1.0.9** 修复尾部保留不生效：`trim.ts` 恢复 `head + 标记 + tail` 拼接，按行取尾并按字符封顶，超预算时收缩尾部而非放弃裁剪
 - **1.0.8** 裁剪重做四件：① `TOOL_RESULT` 是「XML 外壳 + JSON 内层」，新增 `unwrapTerminal()` 两步剥离，剥壳后才有真换行、按行取残头才生效；② 标记改为 `[已裁 N 字符·terminal]`，删掉硬编码查库指引与「上轮」这类相对时间词；③ 新增 `turn_guard_recall` 工具，裁剪时把原文落盘到 `trim-cache/`（滚动 8 条），可按命令关键词取回——不再需要模型查数据库；④ 修 `trimOnlyTools` 三处漏接（`DEFAULTS`/`clampConfig`/`getTrimConfig`），并把空数组语义从「不限制」改为「回退默认白名单」——旧语义会让 `read_file` 正文也被压成标记。另修阈值整组校验：非法组合保留原值而非三键齐删，避免裁剪静默全关。
 - **1.0.7** 裁剪范围收窄为白名单：只裁 `super_admin:terminal`，其余工具结果与 `use_package` 的 skill 正文原样保留；新增 `trimOnlyTools` 配置（缺省 `['super_admin:terminal']`，留空数组恢复旧行为）。依据：本机 1,518 条工具结果中 terminal 占 88% 字符，而代码、文档、规则类内容跨轮有价值
 - **1.0.6** 危险档标记统一为长标记，删掉「`saved >= 10000` 才给查库指引」——该分支从不触发，等于永远不给查法；放不下时回退短标记。设置页阈值文案改为「最小 39」并补「按当前首尾需 ≥ X」，空输入不再报「超过最大 0 字符」

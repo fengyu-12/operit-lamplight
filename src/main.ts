@@ -1,13 +1,16 @@
 /// <reference path="../types/index.d.ts" />
-import { onToolLifecycle, onToolPrompt, onSystemPrompt, onChatMessage, flushEvents, readStatus } from './guard'
+import { onToolLifecycle, onToolPrompt, onSystemPrompt, onChatMessage, flushEvents, readStatus, appendRecallTool } from './guard'
+export { appendRecallTool }
 import { getTrimConfig, recordTrimStats } from './guard'
 import trim = require('./trim')
 import * as recall from './recall'
+import { INTERVAL_MS, onPromptFinalize, onTick, recordArmedChat } from './notify'
 import settingsScreen from './ui/settings/index.ui.js'
 
 /** 工具生命周期钩子：必须是导出的具名函数引用（宿主硬约束，不能写内联箭头）。 */
 export function turnGuardLifecycle(ev: any) {
   const result = onToolLifecycle(ev)
+  recordArmedChat(ev).catch(() => { /* 归属落盘失败不影响守卫判定 */ })
   Promise.resolve(flushEvents()).catch(() => { /* 落盘失败不影响判定 */ })
   return result
 }
@@ -74,12 +77,22 @@ export function turnGuardMessage(ev: ToolPkg.ChatMessageHookEvent) {
   return onChatMessage(ev)
 }
 
+export function turnGuardBgTick() {
+  return onTick()
+}
+
+export function turnGuardBgInject(ev: ToolPkg.PromptFinalizeHookEvent) {
+  return onPromptFinalize(ev)
+}
+
 /** Host 调用此函数完成注册；返回 true 表示注册成功。 */
 export function registerToolPkg(): boolean {
   ToolPkg.registerChatMessageHook({ id: 'turn_guard_message', function: turnGuardMessage })
   ToolPkg.registerToolLifecycleHook({ id: 'turn_guard_lifecycle', function: turnGuardLifecycle })
   ToolPkg.registerPromptHistoryHook({ id: 'turn_guard_history', function: turnGuardHistory as any })
   ToolPkg.registerSystemPromptComposeHook({ id: 'turn_guard_system_prompt', function: turnGuardSystemPrompt })
+  ToolPkg.registerHostEventHook({ id: 'turn_guard_bg_tick', source: 'interval', trigger: { kind: 'interval', intervalMs: INTERVAL_MS }, function: turnGuardBgTick })
+  ToolPkg.registerPromptFinalizeHook({ id: 'turn_guard_bg_inject', function: turnGuardBgInject })
   ToolPkg.registerUiRoute({
     id: 'turn_guard_settings',
     runtime: 'compose_dsl',

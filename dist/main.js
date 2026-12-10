@@ -36,22 +36,28 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.appendRecallTool = void 0;
 exports.turnGuardLifecycle = turnGuardLifecycle;
 exports.turnGuardPrompt = turnGuardPrompt;
 exports.turnGuardSystemPrompt = turnGuardSystemPrompt;
 exports.turnGuardHistory = turnGuardHistory;
 exports.turnGuardMessage = turnGuardMessage;
+exports.turnGuardBgTick = turnGuardBgTick;
+exports.turnGuardBgInject = turnGuardBgInject;
 exports.registerToolPkg = registerToolPkg;
 exports.status = status;
 /// <reference path="../types/index.d.ts" />
 const guard_1 = require("./guard");
+Object.defineProperty(exports, "appendRecallTool", { enumerable: true, get: function () { return guard_1.appendRecallTool; } });
 const guard_2 = require("./guard");
 const trim = require("./trim");
 const recall = __importStar(require("./recall"));
+const notify_1 = require("./notify");
 const index_ui_js_1 = __importDefault(require("./ui/settings/index.ui.js"));
 /** 工具生命周期钩子：必须是导出的具名函数引用（宿主硬约束，不能写内联箭头）。 */
 function turnGuardLifecycle(ev) {
     const result = (0, guard_1.onToolLifecycle)(ev);
+    (0, notify_1.recordArmedChat)(ev).catch(() => { });
     Promise.resolve((0, guard_1.flushEvents)()).catch(() => { });
     return result;
 }
@@ -119,12 +125,20 @@ function turnGuardHistory(ev) {
 function turnGuardMessage(ev) {
     return (0, guard_1.onChatMessage)(ev);
 }
+function turnGuardBgTick() {
+    return (0, notify_1.onTick)();
+}
+function turnGuardBgInject(ev) {
+    return (0, notify_1.onPromptFinalize)(ev);
+}
 /** Host 调用此函数完成注册；返回 true 表示注册成功。 */
 function registerToolPkg() {
     ToolPkg.registerChatMessageHook({ id: 'turn_guard_message', function: turnGuardMessage });
     ToolPkg.registerToolLifecycleHook({ id: 'turn_guard_lifecycle', function: turnGuardLifecycle });
     ToolPkg.registerPromptHistoryHook({ id: 'turn_guard_history', function: turnGuardHistory });
     ToolPkg.registerSystemPromptComposeHook({ id: 'turn_guard_system_prompt', function: turnGuardSystemPrompt });
+    ToolPkg.registerHostEventHook({ id: 'turn_guard_bg_tick', source: 'interval', trigger: { kind: 'interval', intervalMs: notify_1.INTERVAL_MS }, function: turnGuardBgTick });
+    ToolPkg.registerPromptFinalizeHook({ id: 'turn_guard_bg_inject', function: turnGuardBgInject });
     ToolPkg.registerUiRoute({
         id: 'turn_guard_settings',
         runtime: 'compose_dsl',

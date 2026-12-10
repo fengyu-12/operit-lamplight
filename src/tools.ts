@@ -1,7 +1,7 @@
 /* METADATA
 {
   "name": "turn_guard",
-  "version": "1.0.8",
+  "version": "1.1.1",
   "display_name": { "zh": "灯火阑珊", "en": "Turn Guard" },
   "description": {
     "zh": "对单轮任务做收敛判定：调用次数、同参重复、连续失败三路计数，超阈值时提醒或拦截，并按原因给出对应的收尾指令。",
@@ -71,6 +71,18 @@
           "required": false
         }
       ]
+    },
+    {
+      "name": "bg_arm",
+      "display": { "label": { "zh": "后台到点提醒", "en": "Arm background deadline" }, "icon": "timer" },
+      "description": {
+        "zh": "为后台任务设置一次性到点检查（minutes 分钟后提醒一次），不设则只等完成通知。任务文件放在插件配置目录 com.nyan.turn_guard/bg/<name>/：启动时先写 cmd、pid、log、status.json{startedAt}，再调用本工具；脚本结束时把退出码写进 done。插件只观察、只提醒，绝不 kill 任务。",
+        "en": "Arms a one-shot deadline check for a background job. Job files live under the plugin config dir bg/<name>/: write cmd, pid, log, status.json{startedAt} before calling; the script writes its exit code into done. The plugin only observes and never kills the job."
+      },
+      "parameters": [
+        { "name": "name", "type": "string", "description": { "zh": "任务名", "en": "Job name" }, "required": true },
+        { "name": "minutes", "type": "number", "description": { "zh": "多少分钟后提醒", "en": "Minutes until the check" }, "required": true }
+      ]
     }
   ]
 }
@@ -78,6 +90,11 @@
 
 import { readStatus, getConfig, setConfig, resetConfig } from './guard'
 import * as recall from './recall'
+import { bg_arm as armBackgroundJob } from './notify-tools'
+
+export function bg_arm(args: Parameters<typeof armBackgroundJob>[0]) {
+  return armBackgroundJob(args)
+}
 
 /** 返回当前计数器；供 package exec 验收，不产生副作用。 */
 export async function turn_guard_status() {

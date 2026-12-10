@@ -556,7 +556,7 @@ async function Screen(ctx) {
                                         ])
                                     ]) : ctx.UI.Spacer({ height: 0 }),
                                     stepRow("残头字符数", "trimHeadChars", 100, 0, " 字符", "裁后保留开头 N 字符；0 = 只留标记"),
-                                    stepRow("尾部预留", "trimTailChars", 100, 0, " 字符", "仅计入阈值预算，当前版本不输出尾部")
+                                    stepRow("尾部预留", "trimTailChars", 100, 0, " 字符", "默认输出尾部，最多保留 N 字符；超预算时收缩尾部")
                                 ]);
                             })()
                         ])

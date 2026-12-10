@@ -445,11 +445,28 @@ function persistentAdvice() {
         '同一工具同一参数反复调用视为原地打转，启用硬拦截时会按阻塞处理。',
         '启用硬拦截且达到调用或时长上限时，工具调用会被拒绝；请直接收尾并说明已验证结果、未完成项、阻塞与可行下一步。',
         '触发式软提醒在 content 里回用户一句后继续原任务：它不是错误、不计失败，后续调用正常放行。',
-        '历史中的「已裁 N 字符」标记表示该处 terminal 输出被压缩；用 turn_guard_recall(command) 取回原文（省略 command 则取最近一次被裁的）。当轮新产生的输出始终完整，不要为此重跑同一命令。',
+        '历史中的「已裁 N 字符」标记表示该处 terminal 输出被压缩；当轮新产生的输出始终完整，不要为此重跑同一命令。',
+        '后台任务预计超过 2 分钟时，先写 cmd/pid/log/status.json 再调 bg_arm 挂到点提醒；任务完成、进程消失或到点都会自动通知你，无需轮询等待。',
+        '【灯火阑珊·自带工具（非系统内置）】当前工具表里看不到时，先 use_package(\'turn_guard\') 激活：turn_guard_status 查计数器/配置/最近触发事件；turn_guard_config 读改阈值与开关；turn_guard_recall 取回被裁剪的历史原文（省略 command 取最近一次）；bg_arm 给后台任务挂到点提醒。',
         '具体阈值与开关见「灯火阑珊设置」。',
         '用户发来新消息即视为新一轮，重新计数。',
         PERSISTENT_END,
     ].join('\n');
+}
+/** 实验：把 turn_guard_recall 注入模型可见工具表；宿主不采纳时无副作用。 */
+export function appendRecallTool(payload: any, enabled: boolean): any {
+    if (!enabled) return null;
+    const tools = Array.isArray(payload?.availableTools) ? payload.availableTools.slice() : [];
+    if (tools.some((t: any) => t && t.name === 'turn_guard_recall')) return { availableTools: tools };
+    tools.push({
+        name: 'turn_guard_recall',
+        description: '取回被裁剪的历史原文；省略 command 取最近一次被裁的。',
+        categoryName: '灯火阑珊',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+        details: '历史里出现「[已裁 N 字符]」标记时使用。',
+        notes: '当轮新产生的输出始终完整，不要为此重跑同一命令。',
+    });
+    return { availableTools: tools };
 }
 /** 等待配置后组装；只替换带边界的自有块，兼容旧版无结束标记。 */
 export async function onSystemPrompt(ev: any): Promise<any> {
@@ -468,9 +485,10 @@ export async function onSystemPrompt(ev: any): Promise<any> {
     else {
         next = base + '\n\n' + block;
     }
+    const injected = appendRecallTool(ev.eventPayload, true);
     if (next === base)
-        return;
-    return { systemPrompt: next };
+        return injected || undefined;
+    return injected ? { systemPrompt: next, ...injected } : { systemPrompt: next };
 }
 // 触发时间线：内存最多 5 条；串行覆盖固定文件，不再按天清理。
 let writeQueue = Promise.resolve();

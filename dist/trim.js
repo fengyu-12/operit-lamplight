@@ -9,7 +9,7 @@ exports.trimMarker = trimMarker;
 exports.trimContent = trimContent;
 exports.trimHistory = trimHistory;
 /**
- * 历史裁剪：把历史里超长的 TOOL_RESULT 压成「头 + 标记」。
+ * 历史裁剪：把历史里超长的 TOOL_RESULT 压成「头 + 标记 + 尾」。
  * 口径：一律按 Unicode 码点（Array.from），不是字节也不是 UTF-16 长度。
  * 只改「发模型的副本」，库里原文不动；确定性强，同输入同输出，不抖前缀。
  */
@@ -70,6 +70,16 @@ function takeHead(text, maxLines, maxChars) {
     }
     return head;
 }
+/** 逐行取尾，不越过 head 已覆盖的码点范围。 */
+function takeTail(text, maxLines, maxChars, headCovered) {
+    if (maxLines <= 0 || maxChars <= 0)
+        return '';
+    const chars = Array.from(text);
+    const start = Math.max(0, Math.min(chars.length, headCovered));
+    const suffix = chars.slice(start).join('');
+    const lines = suffix.split('\n').slice(-maxLines).join('\n');
+    return Array.from(lines).slice(-maxChars).join('');
+}
 /** 短内容只在剥壳有收益时替换，超阈内容保留残头和标记。 */
 function trimContent(text, cfg, toolName) {
     try {
@@ -89,9 +99,22 @@ function trimContent(text, cfg, toolName) {
                 return null;
             return total < codePointLength(text) ? norm : null;
         }
-        const head = takeHead(norm, lines, headSize);
-        const out = head + '\n' + trimMarker(total, toolName);
-        return codePointLength(out) <= max ? out : null;
+        let head = takeHead(norm, lines, headSize);
+        const marker = trimMarker(total, toolName);
+        const headCovered = codePointLength(head);
+        let tail = takeTail(norm, lines, tailSize, headCovered);
+        let out = head + '\n' + marker + (tail ? '\n' + tail : '');
+        if (codePointLength(out) > max) {
+            const tailBudget = Math.max(0, max - codePointLength(head) - codePointLength(marker) - 2);
+            tail = takeTail(norm, lines, tailBudget, headCovered);
+            out = head + '\n' + marker + (tail ? '\n' + tail : '');
+        }
+        if (codePointLength(out) > max) {
+            const headBudget = Math.max(0, max - codePointLength(marker) - 1);
+            head = Array.from(head).slice(0, headBudget).join('');
+            out = head + '\n' + marker;
+        }
+        return out;
     }
     catch {
         return null;
