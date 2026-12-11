@@ -62,7 +62,6 @@ async function resolveTaskDir(taskDir) {
     catch (_) { }
     return { root: null };
 }
-const FALLBACK_CHAT_ID = '18b6914c-c87a-4aad-8cbd-b237d47b3ab6';
 exports.INTERVAL_MS = 15000;
 const MAX_TAIL_LINES = 20;
 const CMD_MATCH_LENGTH = 30;
@@ -242,26 +241,35 @@ async function rollbackNotified(decisions) {
     }
 }
 function selectChatId(jobChatIds, currentChatId) {
-    return jobChatIds.map(chatId => chatId.trim()).find(Boolean) || currentChatId.trim() || FALLBACK_CHAT_ID;
+    return jobChatIds.map(chatId => chatId.trim()).find(Boolean) || currentChatId.trim();
 }
 async function readJobChat(decision) {
     if (!decision.root)
         return '';
     return (await readText(joinTaskDir(joinTaskDir(decision.root, decision.name), 'chat'))).trim();
 }
+/**
+ * 记录任务归属会话：把本次调用的 chatId 写进任务目录的 chat 文件，
+ * tick 与 prompt 两条通知路径都靠它决定发给哪个会话；没有它就只能猜。
+ * 注意：payload.toolName 带包前缀（如 turn_guard:bg_arm），只取最后一段比对。
+ */
 async function recordArmedChat(event) {
     const payload = event?.eventPayload;
-    if (!['bg_arm', 'bg_start'].includes(String(payload?.toolName || '')))
+    const toolName = String(payload?.toolName || '').split(':').pop() || '';
+    if (!['bg_arm', 'bg_start'].includes(toolName))
         return;
-    const chatId = payload?.runtimeContext?.chatId?.trim();
-    const name = payload?.parameters?.name;
-    if (!chatId || !taskName(name))
+    const rawName = payload?.parameters?.name;
+    const chatId = String(payload?.runtimeContext?.chatId || '').trim();
+    if (!taskName(rawName) || !chatId)
         return;
     const taskRoot = activeTaskRoot;
     if (!taskRoot)
         return;
-    const dir = joinTaskDir(taskRoot, name);
-    await Tools.Files.mkdir(dir, true);
+    const dir = joinTaskDir(taskRoot, rawName);
+    // 任务目录得真的建出状态文件再写，避免落到上一次的任务根
+    const probe = await Tools.Files.exists(dir + '/status.json');
+    if (!probe?.exists)
+        return;
     await Tools.Files.write(dir + '/chat', chatId, false);
 }
 /** 空闲兜底：会话超过 ACTIVE_WINDOW_MS 没有请求时，主动 sendMessage 唤醒 */
@@ -282,17 +290,23 @@ function onTick() {
         if (lastPrompt && now - lastPrompt < ACTIVE_WINDOW_MS)
             return;
         const decisions = collected.decisions;
-        await markNotified(decisions, collected.now);
+        // 归属未知（无 job chat、也无 current-chat）时不发：宁可下轮重试，也不猜会话
+        const currentChat = (await readText(joinTaskDir(taskRoot, 'current-chat'))).trim();
+        const groups = new Map();
+        const deliverable = [];
+        for (const decision of decisions) {
+            const chatId = (await readJobChat(decision)).trim() || currentChat;
+            if (!chatId)
+                continue;
+            deliverable.push(decision);
+            const group = groups.get(chatId) || [];
+            group.push(decision);
+            groups.set(chatId, group);
+        }
+        if (!deliverable.length)
+            return;
+        await markNotified(deliverable, collected.now);
         try {
-            const currentChat = await readText(joinTaskDir(taskRoot, 'current-chat'));
-            const groups = new Map();
-            for (const decision of decisions) {
-                const jobChat = await readJobChat(decision);
-                const chatId = jobChat || currentChat.trim() || FALLBACK_CHAT_ID;
-                const group = groups.get(chatId) || [];
-                group.push(decision);
-                groups.set(chatId, group);
-            }
             for (const [chatId, group] of groups) {
                 await Tools.Chat.sendMessage({
                     kind: 'submit', chatId, runtime: 'main',
@@ -303,7 +317,7 @@ function onTick() {
             await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: true, mode: 'wake', sentAt: collected.now, chatIds: Array.from(groups.keys()) }), false);
         }
         catch (error) {
-            await rollbackNotified(decisions);
+            await rollbackNotified(deliverable);
             await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: false, mode: 'wake', sentAt: collected.now, error: String(error && error.message || error) }), false);
         }
     }).catch(() => { });
