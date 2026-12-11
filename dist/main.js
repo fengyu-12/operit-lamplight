@@ -36,7 +36,6 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.appendRecallTool = void 0;
 exports.turnGuardLifecycle = turnGuardLifecycle;
 exports.turnGuardPrompt = turnGuardPrompt;
 exports.turnGuardSystemPrompt = turnGuardSystemPrompt;
@@ -48,7 +47,6 @@ exports.registerToolPkg = registerToolPkg;
 exports.status = status;
 /// <reference path="../types/index.d.ts" />
 const guard_1 = require("./guard");
-Object.defineProperty(exports, "appendRecallTool", { enumerable: true, get: function () { return guard_1.appendRecallTool; } });
 const guard_2 = require("./guard");
 const trim = require("./trim");
 const recall = __importStar(require("./recall"));

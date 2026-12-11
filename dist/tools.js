@@ -2,7 +2,7 @@
 /* METADATA
 {
   "name": "turn_guard",
-  "version": "1.2.1",
+  "version": "1.2.4",
   "display_name": { "zh": "灯火阑珊", "en": "Turn Guard" },
   "description": {
     "zh": "对单轮任务做收敛判定：调用次数、同参重复、连续失败三路计数，超阈值时提醒或拦截，并按原因给出对应的收尾指令。",

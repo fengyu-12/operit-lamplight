@@ -208,6 +208,7 @@ async function Screen(ctx) {
     var showEventsPair = ctx.useState("showEvents", false);
     var showBehaviorPair = ctx.useState("showBehavior", true);
     var showTrimPair = ctx.useState("showTrim", false);
+    var showBgPair = ctx.useState("showBg", true);
     var showQuotaPair = ctx.useState("showQuota", false);
     var showRepeatPair = ctx.useState("showRepeat", false);
     var bootedPair = ctx.useState("booted", false);
@@ -219,6 +220,7 @@ async function Screen(ctx) {
     var showEvents = { value: showEventsPair[0], set: showEventsPair[1] };
     var showBehavior = { value: showBehaviorPair[0], set: showBehaviorPair[1] };
     var showTrim = { value: showTrimPair[0], set: showTrimPair[1] };
+    var showBg = { value: showBgPair[0], set: showBgPair[1] };
     var showQuota = { value: showQuotaPair[0], set: showQuotaPair[1] };
     var showRepeat = { value: showRepeatPair[0], set: showRepeatPair[1] };
 
@@ -242,12 +244,13 @@ async function Screen(ctx) {
             trimEnabled: cfg.trimEnabled !== false,
             trimMaxChars: cfg.trimMaxChars != null ? cfg.trimMaxChars : 500,
             trimHeadChars: cfg.trimHeadChars != null ? cfg.trimHeadChars : 0,
-            trimTailChars: cfg.trimTailChars != null ? cfg.trimTailChars : 0
+            trimTailChars: cfg.trimTailChars != null ? cfg.trimTailChars : 0,
+            bgRoot: typeof cfg.bgRoot === "string" ? cfg.bgRoot : ""
         };
     }
 
     // 折叠态存配置里（uiFold），不存 useState：useState 只在渲染期保留，不落盘。
-    var FOLD_KEYS = { behavior: showBehavior, trim: showTrim, quota: showQuota, repeat: showRepeat };
+    var FOLD_KEYS = { behavior: showBehavior, trim: showTrim, bg: showBg, quota: showQuota, repeat: showRepeat };
     var folding = { value: false, set: function (v) { folding.value = v; } };
 
     function syncFoldFrom(cfg) {
@@ -323,8 +326,14 @@ async function Screen(ctx) {
                 trimEnabled: !!d.trimEnabled,
                 trimMaxChars: positiveInt(d.trimMaxChars),
                 trimHeadChars: nonNegativeInt(d.trimHeadChars),
-                trimTailChars: nonNegativeInt(d.trimTailChars)
+                trimTailChars: nonNegativeInt(d.trimTailChars),
+                bgRoot: String(d.bgRoot || '').trim()
             };
+            if (patch.bgRoot && !(/^\//.test(patch.bgRoot) || /^[A-Za-z]:[\\/]/.test(patch.bgRoot))) {
+                error.set("后台任务目录必须是绝对路径");
+                saving.set(false);
+                return;
+            }
             // 硬拦截：裁剪开启时验证组合合法性
             if (patch.trimEnabled) {
                 var tMax = patch.trimMaxChars;
@@ -578,6 +587,30 @@ async function Screen(ctx) {
                         ]) : ctx.UI.Spacer({ height: 0 });
                     })()
                 ]) : ctx.UI.Spacer({ height: 0 })
+            ]) : ctx.UI.Spacer({ height: 0 })
+        ])
+    ]));
+
+    // 后台任务目录
+    var bgRootSummary = String((draft.value && draft.value.bgRoot) || '').trim() || "未设置";
+    cards.push(ctx.UI.Card({ fillMaxWidth: true, shape: { cornerRadius: 12 } }, [
+        ctx.UI.Column({ fillMaxWidth: true, padding: 12, spacing: 6 }, [
+            foldHeader("后台任务", bgRootSummary, showBg, "bg"),
+            showBg.value ? ctx.UI.Column({ fillMaxWidth: true, spacing: 6 }, [
+                ctx.UI.TextField({
+                    value: draft.value ? String(draft.value.bgRoot || '') : "",
+                    onValueChange: function (value) {
+                        var next = Object.assign({}, draft.value || {});
+                        next.bgRoot = value;
+                        draft.set(next);
+                    },
+                    singleLine: true,
+                    maxLines: 1,
+                    label: "任务文件目录",
+                    placeholder: "留空则在 bg_start 中传 taskDir",
+                    style: { fontSize: 14 }
+                }),
+                ctx.UI.Text({ text: "任务文件目录，必须是终端与插件都能访问的绝对路径；留空则每次需在 bg_start 里传 taskDir。示例：Android /data/user/0/app.operit/files/bgtask；Windows C:\\Users\\<你>\\AppData\\Local\\Operit\\bg；Linux/macOS ~/.operit/bg", style: "labelSmall", color: "#888888" })
             ]) : ctx.UI.Spacer({ height: 0 })
         ])
     ]));

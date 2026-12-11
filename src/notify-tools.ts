@@ -1,5 +1,5 @@
 /// <reference path="../types/index.d.ts" />
-import { joinTaskDir, parseStatus, readText, resolveTaskDir, taskName, writeStatus } from './notify'
+import { joinTaskDir, parseStatus, readText, resolveTaskDir, taskName } from './notify'
 
 /** UTF-8 安全的纯 JS base64（Operit 运行时可能没有 Buffer）。 */
 function base64Utf8(input: string): string {
@@ -31,18 +31,26 @@ export async function bg_arm(args: { name?: string; minutes?: number; taskDir?: 
   if (!taskName(name) || (minutes !== undefined && (!Number.isFinite(minutes) || minutes < 0))) {
     throw new Error('name and non-negative minutes are required')
   }
-  const taskRoot = await resolveTaskDir(args.taskDir)
+  const resolved = await resolveTaskDir(args.taskDir)
+  const taskRoot = resolved.root
   if (!taskRoot) return { ok: false, reason: 'need taskDir: shell cannot use plugin config dir' }
   const dir = joinTaskDir(taskRoot, name)
-  await Tools.Files.mkdir(dir, true)
-  const status = parseStatus(await readText(dir + '/status.json'))
-  if (minutes !== undefined && minutes > 0) status.deadlineAt = Date.now() + minutes * 60000
-  else delete status.deadlineAt
-  status.notified = false
-  await writeStatus(dir + '/status.json', status)
-  return minutes !== undefined && minutes > 0
-    ? { ok: true, name, deadlineAt: status.deadlineAt }
-    : { ok: true, name }
+  let status: any
+  try {
+    const made: any = await Tools.Files.mkdir(dir, true)
+    if (!made?.successful) return { ok: false, reason: 'cannot write task dir: ' + dir }
+    status = parseStatus(await readText(dir + '/status.json'))
+    if (minutes !== undefined && minutes > 0) status.deadlineAt = Date.now() + minutes * 60000
+    else delete status.deadlineAt
+    if (typeof status.startedAt !== 'number') status.startedAt = Date.now()
+    if (!status.state || !['done', 'deadline', 'lost'].includes(status.state)) status.notified = false
+    const written: any = await Tools.Files.write(dir + '/status.json', JSON.stringify(status), false)
+    if (!written?.operation?.successful) return { ok: false, reason: 'cannot write task dir: ' + dir }
+  } catch (_) {
+    return { ok: false, reason: 'cannot write task dir: ' + dir }
+  }
+  const warning = resolved.configError ? 'cannot persist bgRoot: ' + resolved.configError : undefined
+  return { ...(minutes !== undefined && minutes > 0 ? { ok: true, name, deadlineAt: status.deadlineAt } : { ok: true, name }), ...(warning ? { warning } : {}) }
 }
 
 /** Start a background command and register its completion monitor. */
@@ -54,7 +62,8 @@ export async function bg_start(args: { name?: string; cmd?: string; minutes?: nu
     throw new Error('name, cmd and non-negative minutes are required')
   }
 
-  const taskRoot = await resolveTaskDir(args.taskDir)
+  const resolved = await resolveTaskDir(args.taskDir)
+  const taskRoot = resolved.root
   if (!taskRoot) return { ok: false, reason: 'need taskDir: shell cannot use plugin config dir' }
   const dir = joinTaskDir(taskRoot, name)
   const existingPid = (await readText(dir + '/pid')).trim()
@@ -69,12 +78,21 @@ export async function bg_start(args: { name?: string; cmd?: string; minutes?: nu
     }
   }
 
-  await Tools.Files.mkdir(dir, true)
-  await Tools.Files.write(dir + '/cmd', cmd, false)
+  const cleanup = async () => { try { await Tools.Files.deleteFile(dir, true) } catch (_) {} }
   const startedAt = Date.now()
   const status: any = { startedAt }
   if (minutes !== undefined && minutes > 0) status.deadlineAt = startedAt + minutes * 60000
-  await writeStatus(dir + '/status.json', status)
+  try {
+    const made: any = await Tools.Files.mkdir(dir, true)
+    if (!made?.successful) return { ok: false, reason: 'cannot write task dir: ' + dir }
+    const cmdWritten: any = await Tools.Files.write(dir + '/cmd', cmd, false)
+    if (!cmdWritten?.operation?.successful) { await cleanup(); return { ok: false, reason: 'cannot write task dir: ' + dir } }
+    const statusWritten: any = await Tools.Files.write(dir + '/status.json', JSON.stringify(status), false)
+    if (!statusWritten?.operation?.successful) { await cleanup(); return { ok: false, reason: 'cannot write task dir: ' + dir } }
+  } catch (_) {
+    await cleanup()
+    return { ok: false, reason: 'cannot write task dir: ' + dir }
+  }
   const b64 = base64Utf8(cmd)
   const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? args.cwd : ''
   const cdPart = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' && ` : ''
@@ -84,10 +102,23 @@ export async function bg_start(args: { name?: string; cmd?: string; minutes?: nu
   const output = String(result?.output || result?.stdout || result?.content || '')
   const pidWord = output.trim().split(/\s+/).pop() || ''
   const pid = /^\d+$/.test(pidWord) ? pidWord : ''
-  if (!pid) throw new Error('background command did not return a pid')
-  await Tools.Files.write(dir + '/pid', pid, false)
-  await bg_arm({ name, minutes, taskDir: taskRoot })
+  if (!pid) {
+    if ((await readText(dir + '/done')).trim() || (await readText(dir + '/log')).length) {
+      return { ok: false, reason: 'pid unavailable', dir, note: '命令可能已启动，请检查该目录' }
+    }
+    await cleanup()
+    return { ok: false, reason: 'pid unavailable' }
+  }
+  try {
+    const pidWritten: any = await Tools.Files.write(dir + '/pid', pid, false)
+    if (!pidWritten?.operation?.successful) return { ok: false, reason: 'cannot write task dir: ' + dir }
+  } catch (_) {
+    return { ok: false, reason: 'cannot write task dir: ' + dir }
+  }
+  const armed = await bg_arm({ name, minutes, taskDir: taskRoot })
+  if (!armed.ok) return armed
+  const warning = resolved.configError ? 'cannot persist bgRoot: ' + resolved.configError : undefined
   return minutes !== undefined && minutes > 0
-    ? { ok: true, name, pid, deadlineAt: status.deadlineAt }
-    : { ok: true, name, pid }
+    ? { ok: true, name, pid, deadlineAt: status.deadlineAt, ...(warning ? { warning } : {}) }
+    : { ok: true, name, pid, ...(warning ? { warning } : {}) }
 }

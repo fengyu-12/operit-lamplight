@@ -9,21 +9,27 @@ export const LEGACY_BG_DIR = joinTaskDir(ToolPkg.getConfigDir(), 'bg')
 
 let activeTaskRoot: string | null = null
 
-export async function resolveTaskDir(taskDir?: string): Promise<string | null> {
+export async function resolveTaskDir(taskDir?: string): Promise<{ root: string | null; configError?: string }> {
   if (taskDir) {
     activeTaskRoot = taskDir
     try {
       const configPath = joinTaskDir(ToolPkg.getConfigDir(), 'config.json')
-      await Tools.Files.mkdir(ToolPkg.getConfigDir(), true)
+      const made: any = await Tools.Files.mkdir(ToolPkg.getConfigDir(), true)
+      if (!made?.successful) throw new Error('config directory unavailable')
       let config: any = {}
       try {
         const exists: any = await Tools.Files.exists(configPath)
         if (exists?.exists && !exists.isDirectory) config = JSON.parse((await Tools.Files.read(configPath)).content)
-      } catch (_) {}
+      } catch (error: any) {
+        if (error instanceof SyntaxError) throw error
+      }
       config.bgRoot = taskDir
-      await Tools.Files.write(configPath, JSON.stringify(config, null, 2), false)
-    } catch (_) {}
-    return taskDir
+      const result: any = await Tools.Files.write(configPath, JSON.stringify(config, null, 2), false)
+      if (!result?.operation?.successful) throw new Error('config write failed')
+      return { root: taskDir }
+    } catch (error: any) {
+      return { root: taskDir, configError: String(error?.message || error) }
+    }
   }
   try {
     const configPath = joinTaskDir(ToolPkg.getConfigDir(), 'config.json')
@@ -32,11 +38,11 @@ export async function resolveTaskDir(taskDir?: string): Promise<string | null> {
       const parsed = JSON.parse((await Tools.Files.read(configPath)).content)
       if (typeof parsed?.bgRoot === 'string' && parsed.bgRoot) {
         activeTaskRoot = parsed.bgRoot
-        return parsed.bgRoot
+        return { root: parsed.bgRoot }
       }
     }
   } catch (_) {}
-  return null
+  return { root: null }
 }
 const FALLBACK_CHAT_ID = '18b6914c-c87a-4aad-8cbd-b237d47b3ab6'
 export const INTERVAL_MS = 15000
@@ -135,7 +141,7 @@ export function taskName(value: unknown): value is string {
 }
 
 async function scanJobs(): Promise<JobSnapshot[]> {
-  const taskRoot = await resolveTaskDir()
+  const { root: taskRoot } = await resolveTaskDir()
   const jobs: JobSnapshot[] = []
   const roots = taskRoot ? [taskRoot, LEGACY_BG_DIR] : [LEGACY_BG_DIR]
   for (const rootDir of roots) {
@@ -167,7 +173,7 @@ async function scanJobs(): Promise<JobSnapshot[]> {
 }
 
 async function collectOldNotifiedJobs(now: number): Promise<void> {
-  const taskRoot = await resolveTaskDir()
+  const { root: taskRoot } = await resolveTaskDir()
   if (!taskRoot) return
   const listed: any = await Tools.Files.list(taskRoot)
   const entries: any[] = (listed && listed.entries) || []
@@ -195,7 +201,7 @@ async function collectOldNotifiedJobs(now: number): Promise<void> {
 
 /** 扫盘并评估，只对命中的任务读日志 */
 async function collectDecisions(): Promise<{ decisions: Decision[]; now: number }> {
-  const taskRoot = await resolveTaskDir()
+  const { root: taskRoot } = await resolveTaskDir()
   const jobs = await scanJobs()
   const now = Date.now()
   await collectOldNotifiedJobs(now)
@@ -255,7 +261,7 @@ export async function recordArmedChat(event: ToolPkg.ToolLifecycleHookEvent): Pr
 /** 空闲兜底：会话超过 ACTIVE_WINDOW_MS 没有请求时，主动 sendMessage 唤醒 */
 export function onTick(): null {
   Promise.resolve().then(async () => {
-    const taskRoot = await resolveTaskDir()
+    const { root: taskRoot } = await resolveTaskDir()
     if (!taskRoot) return
     activeTaskRoot = taskRoot
     await Tools.Files.mkdir(taskRoot, true)
@@ -269,14 +275,23 @@ export function onTick(): null {
     const decisions = collected.decisions
     await markNotified(decisions, collected.now)
     try {
-      const jobChatIds = await Promise.all(decisions.map(readJobChat))
-      const chatId = selectChatId(jobChatIds, await readText(joinTaskDir(taskRoot, 'current-chat')))
-      await Tools.Chat.sendMessage({
-        kind: 'submit', chatId, runtime: 'main',
-        input: { text: buildAttachment(decisions, collected.now), attachments: [], replyToMessageTimestamp: null },
-        turn: { kind: 'execute' }, notifyReply: true,
-      })
-      await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: true, mode: 'wake', sentAt: collected.now, chatId }), false)
+      const currentChat = await readText(joinTaskDir(taskRoot, 'current-chat'))
+      const groups = new Map<string, Decision[]>()
+      for (const decision of decisions) {
+        const jobChat = await readJobChat(decision)
+        const chatId = jobChat || currentChat.trim() || FALLBACK_CHAT_ID
+        const group = groups.get(chatId) || []
+        group.push(decision)
+        groups.set(chatId, group)
+      }
+      for (const [chatId, group] of groups) {
+        await Tools.Chat.sendMessage({
+          kind: 'submit', chatId, runtime: 'main',
+          input: { text: buildAttachment(group, collected.now), attachments: [], replyToMessageTimestamp: null },
+          turn: { kind: 'execute' }, notifyReply: true,
+        })
+      }
+      await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: true, mode: 'wake', sentAt: collected.now, chatIds: Array.from(groups.keys()) }), false)
     } catch (error: any) {
       await rollbackNotified(decisions)
       await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: false, mode: 'wake', sentAt: collected.now, error: String(error && error.message || error) }), false)
@@ -291,10 +306,11 @@ export function onTick(): null {
  * 同一批决策用 marker 去重，避免每轮重复注入。
  */
 export async function onPromptFinalize(event: ToolPkg.PromptFinalizeHookEvent): Promise<ToolPkg.PromptFinalizeHookReturnVariant6Output> {
+  let decisions: Decision[] = []
   try {
     const payload = event?.eventPayload
     if (payload?.stage !== 'before_send_to_model') return null
-    const taskRoot = await resolveTaskDir()
+    const { root: taskRoot } = await resolveTaskDir()
     if (!taskRoot) return null
     activeTaskRoot = taskRoot
     await Tools.Files.mkdir(taskRoot, true)
@@ -305,7 +321,7 @@ export async function onPromptFinalize(event: ToolPkg.PromptFinalizeHookEvent): 
     const collected = await collectDecisions()
     if (!chatId || !collected.decisions.length) return null
     const jobChatIds = await Promise.all(collected.decisions.map(readJobChat))
-    const decisions = collected.decisions.filter((_, index) => !jobChatIds[index] || jobChatIds[index] === chatId)
+    decisions = collected.decisions.filter((_, index) => !jobChatIds[index] || jobChatIds[index] === chatId)
     if (!decisions.length) return null
     const marker = '<!-- bg_notify ' + decisionKey(decisions) + ' -->'
     const history: ToolPkg.PromptTurn[] = Array.isArray(payload.preparedHistory) ? payload.preparedHistory.slice() : []
@@ -317,6 +333,7 @@ export async function onPromptFinalize(event: ToolPkg.PromptFinalizeHookEvent): 
     await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: true, mode: 'prompt', sentAt: collected.now, chatId }), false)
     return already ? null : { preparedHistory: history }
   } catch (_) {
+    if (decisions.length) await rollbackNotified(decisions)
     return null
   }
 }

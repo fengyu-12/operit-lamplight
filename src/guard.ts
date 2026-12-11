@@ -73,6 +73,7 @@ function clampConfig(raw: any, base: any = {}): GuardConfig {
             out[k] = v;
     }
     if (['hard', 'hard+fingerprint'].includes(raw.failWarnScope)) out.failWarnScope = raw.failWarnScope;
+    if (typeof raw.bgRoot === 'string') out.bgRoot = raw.bgRoot.trim().slice(0, 2000);
     const bools = ['hardBlock', 'warn', 'adviceEnabled', 'trimEnabled'];
     for (const k of bools) {
         const v = raw[k];
@@ -81,7 +82,7 @@ function clampConfig(raw: any, base: any = {}): GuardConfig {
     }
     if (raw && typeof raw.uiFold === 'object' && !Array.isArray(raw.uiFold)) {
         const foldOut: any = {};
-        for (const k of ['behavior', 'trim', 'quota', 'repeat']) {
+        for (const k of ['behavior', 'trim', 'bg', 'quota', 'repeat']) {
             const v = raw.uiFold[k];
             if (typeof v === 'boolean') foldOut[k] = v;
         }
@@ -152,7 +153,12 @@ export async function getConfig(): Promise<GuardConfig> {
 }
 export function getTrimConfig() {
     const { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools, trimOnlyTools, trimHeadLines } = cfg;
-    return { trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimSkipTools, trimOnlyTools, trimHeadLines };
+    // 拷贝数组：调用方若修改返回值，不能污染全局配置（结构审查 2026-12-11）
+    return {
+        trimEnabled, trimMaxChars, trimHeadChars, trimTailChars, trimHeadLines,
+        trimSkipTools: Array.isArray(trimSkipTools) ? trimSkipTools.slice() : [],
+        trimOnlyTools: Array.isArray(trimOnlyTools) ? trimOnlyTools.slice() : [],
+    };
 }
 /** 工具侧 set：合并补丁、写盘、立即应用到内存态 cfg（无需重装/重启）。 */
 export async function setConfig(patch: any) {
@@ -447,28 +453,12 @@ function persistentAdvice() {
         '触发式软提醒在 content 里回用户一句后继续原任务：它不是错误、不计失败，后续调用正常放行。',
         '历史中的「已裁 N 字符」标记表示该处 terminal 输出被压缩；当轮新产生的输出始终完整，不要为此重跑同一命令。',
         '后台任务可使用 bg_start 一次完成启动与提醒，也可自行准备任务文件后调用 bg_arm。任务完成、进程消失或到点时会通知，无需轮询等待。插件只提醒不干预，要不要在前台等自行判断。',
-        '【灯火阑珊·自带工具（非系统内置）】当前工具表里看不到时，先 use_package(\'turn_guard\') 激活：turn_guard_status 查计数器/配置/最近触发事件；turn_guard_config 读改阈值与开关；turn_guard_recall 取回被裁剪的历史原文（省略 command 取最近一次）；bg_arm 给后台任务挂到点提醒。',
+        '【灯火阑珊·自带工具（非系统内置）】当前工具表里看不到时，先 use_package(\'turn_guard\') 激活：turn_guard_status 查计数器/配置/最近触发事件；turn_guard_config 读改阈值与开关；turn_guard_recall 取回被裁剪的历史原文（省略 command 取最近一次）；bg_arm 给后台任务挂到点提醒；bg_start 一次启动后台任务并挂提醒（可传 taskDir 指定任务根）。',
         '具体阈值与开关见「灯火阑珊设置」。',
         '用户发来新消息即视为新一轮，重新计数。',
         PERSISTENT_END,
     ].join('\n');
 }
-/** 实验：把 turn_guard_recall 注入模型可见工具表；宿主不采纳时无副作用。 */
-export function appendRecallTool(payload: any, enabled: boolean): any {
-    if (!enabled) return null;
-    const tools = Array.isArray(payload?.availableTools) ? payload.availableTools.slice() : [];
-    if (tools.some((t: any) => t && t.name === 'turn_guard_recall')) return { availableTools: tools };
-    tools.push({
-        name: 'turn_guard_recall',
-        description: '取回被裁剪的历史原文；省略 command 取最近一次被裁的。',
-        categoryName: '灯火阑珊',
-        parameters: { type: 'object', properties: {}, additionalProperties: false },
-        details: '历史里出现「[已裁 N 字符]」标记时使用。',
-        notes: '当轮新产生的输出始终完整，不要为此重跑同一命令。',
-    });
-    return { availableTools: tools };
-}
-/** 等待配置后组装；只替换带边界的自有块，兼容旧版无结束标记。 */
 export async function onSystemPrompt(ev: any): Promise<any> {
     await ensureConfigLoaded();
     if (!cfg.adviceEnabled)
@@ -485,10 +475,9 @@ export async function onSystemPrompt(ev: any): Promise<any> {
     else {
         next = base + '\n\n' + block;
     }
-    const injected = appendRecallTool(ev.eventPayload, true);
     if (next === base)
-        return injected || undefined;
-    return injected ? { systemPrompt: next, ...injected } : { systemPrompt: next };
+        return undefined;
+    return { systemPrompt: next };
 }
 // 触发时间线：内存最多 5 条；串行覆盖固定文件，不再按天清理。
 let writeQueue = Promise.resolve();
@@ -525,7 +514,7 @@ export function readStatus() {
     return {
         phase: '1-warn+hard-block',
         persistence: { ...persistence },
-        config: cfg,
+        config: { ...cfg },
         // 最近事件优先；相同时间按最近访问优先，最多保留 8 个聊天。
         chats: Array.from(states.values()).reverse().sort((a, b) => b.lastEventAt - a.lastEventAt).map(s => ({ ...s })),
         lastChatId,

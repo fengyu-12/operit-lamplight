@@ -25,19 +25,28 @@ async function resolveTaskDir(taskDir) {
         activeTaskRoot = taskDir;
         try {
             const configPath = joinTaskDir(ToolPkg.getConfigDir(), 'config.json');
-            await Tools.Files.mkdir(ToolPkg.getConfigDir(), true);
+            const made = await Tools.Files.mkdir(ToolPkg.getConfigDir(), true);
+            if (!made?.successful)
+                throw new Error('config directory unavailable');
             let config = {};
             try {
                 const exists = await Tools.Files.exists(configPath);
                 if (exists?.exists && !exists.isDirectory)
                     config = JSON.parse((await Tools.Files.read(configPath)).content);
             }
-            catch (_) { }
+            catch (error) {
+                if (error instanceof SyntaxError)
+                    throw error;
+            }
             config.bgRoot = taskDir;
-            await Tools.Files.write(configPath, JSON.stringify(config, null, 2), false);
+            const result = await Tools.Files.write(configPath, JSON.stringify(config, null, 2), false);
+            if (!result?.operation?.successful)
+                throw new Error('config write failed');
+            return { root: taskDir };
         }
-        catch (_) { }
-        return taskDir;
+        catch (error) {
+            return { root: taskDir, configError: String(error?.message || error) };
+        }
     }
     try {
         const configPath = joinTaskDir(ToolPkg.getConfigDir(), 'config.json');
@@ -46,12 +55,12 @@ async function resolveTaskDir(taskDir) {
             const parsed = JSON.parse((await Tools.Files.read(configPath)).content);
             if (typeof parsed?.bgRoot === 'string' && parsed.bgRoot) {
                 activeTaskRoot = parsed.bgRoot;
-                return parsed.bgRoot;
+                return { root: parsed.bgRoot };
             }
         }
     }
     catch (_) { }
-    return null;
+    return { root: null };
 }
 const FALLBACK_CHAT_ID = '18b6914c-c87a-4aad-8cbd-b237d47b3ab6';
 exports.INTERVAL_MS = 15000;
@@ -123,7 +132,7 @@ function taskName(value) {
     return typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value);
 }
 async function scanJobs() {
-    const taskRoot = await resolveTaskDir();
+    const { root: taskRoot } = await resolveTaskDir();
     const jobs = [];
     const roots = taskRoot ? [taskRoot, exports.LEGACY_BG_DIR] : [exports.LEGACY_BG_DIR];
     for (const rootDir of roots) {
@@ -162,7 +171,7 @@ async function scanJobs() {
     return jobs;
 }
 async function collectOldNotifiedJobs(now) {
-    const taskRoot = await resolveTaskDir();
+    const { root: taskRoot } = await resolveTaskDir();
     if (!taskRoot)
         return;
     const listed = await Tools.Files.list(taskRoot);
@@ -196,7 +205,7 @@ async function collectOldNotifiedJobs(now) {
 }
 /** 扫盘并评估，只对命中的任务读日志 */
 async function collectDecisions() {
-    const taskRoot = await resolveTaskDir();
+    const { root: taskRoot } = await resolveTaskDir();
     const jobs = await scanJobs();
     const now = Date.now();
     await collectOldNotifiedJobs(now);
@@ -258,7 +267,7 @@ async function recordArmedChat(event) {
 /** 空闲兜底：会话超过 ACTIVE_WINDOW_MS 没有请求时，主动 sendMessage 唤醒 */
 function onTick() {
     Promise.resolve().then(async () => {
-        const taskRoot = await resolveTaskDir();
+        const { root: taskRoot } = await resolveTaskDir();
         if (!taskRoot)
             return;
         activeTaskRoot = taskRoot;
@@ -275,14 +284,23 @@ function onTick() {
         const decisions = collected.decisions;
         await markNotified(decisions, collected.now);
         try {
-            const jobChatIds = await Promise.all(decisions.map(readJobChat));
-            const chatId = selectChatId(jobChatIds, await readText(joinTaskDir(taskRoot, 'current-chat')));
-            await Tools.Chat.sendMessage({
-                kind: 'submit', chatId, runtime: 'main',
-                input: { text: buildAttachment(decisions, collected.now), attachments: [], replyToMessageTimestamp: null },
-                turn: { kind: 'execute' }, notifyReply: true,
-            });
-            await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: true, mode: 'wake', sentAt: collected.now, chatId }), false);
+            const currentChat = await readText(joinTaskDir(taskRoot, 'current-chat'));
+            const groups = new Map();
+            for (const decision of decisions) {
+                const jobChat = await readJobChat(decision);
+                const chatId = jobChat || currentChat.trim() || FALLBACK_CHAT_ID;
+                const group = groups.get(chatId) || [];
+                group.push(decision);
+                groups.set(chatId, group);
+            }
+            for (const [chatId, group] of groups) {
+                await Tools.Chat.sendMessage({
+                    kind: 'submit', chatId, runtime: 'main',
+                    input: { text: buildAttachment(group, collected.now), attachments: [], replyToMessageTimestamp: null },
+                    turn: { kind: 'execute' }, notifyReply: true,
+                });
+            }
+            await Tools.Files.write(joinTaskDir(taskRoot, 'notified.json'), JSON.stringify({ ok: true, mode: 'wake', sentAt: collected.now, chatIds: Array.from(groups.keys()) }), false);
         }
         catch (error) {
             await rollbackNotified(decisions);
@@ -297,11 +315,12 @@ function onTick() {
  * 同一批决策用 marker 去重，避免每轮重复注入。
  */
 async function onPromptFinalize(event) {
+    let decisions = [];
     try {
         const payload = event?.eventPayload;
         if (payload?.stage !== 'before_send_to_model')
             return null;
-        const taskRoot = await resolveTaskDir();
+        const { root: taskRoot } = await resolveTaskDir();
         if (!taskRoot)
             return null;
         activeTaskRoot = taskRoot;
@@ -315,7 +334,7 @@ async function onPromptFinalize(event) {
         if (!chatId || !collected.decisions.length)
             return null;
         const jobChatIds = await Promise.all(collected.decisions.map(readJobChat));
-        const decisions = collected.decisions.filter((_, index) => !jobChatIds[index] || jobChatIds[index] === chatId);
+        decisions = collected.decisions.filter((_, index) => !jobChatIds[index] || jobChatIds[index] === chatId);
         if (!decisions.length)
             return null;
         const marker = '<!-- bg_notify ' + decisionKey(decisions) + ' -->';
@@ -329,6 +348,8 @@ async function onPromptFinalize(event) {
         return already ? null : { preparedHistory: history };
     }
     catch (_) {
+        if (decisions.length)
+            await rollbackNotified(decisions);
         return null;
     }
 }

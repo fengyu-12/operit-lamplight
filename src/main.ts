@@ -1,6 +1,5 @@
 /// <reference path="../types/index.d.ts" />
-import { onToolLifecycle, onToolPrompt, onSystemPrompt, onChatMessage, flushEvents, readStatus, appendRecallTool } from './guard'
-export { appendRecallTool }
+import { onToolLifecycle, onToolPrompt, onSystemPrompt, onChatMessage, flushEvents, readStatus } from './guard'
 import { getTrimConfig, recordTrimStats } from './guard'
 import trim = require('./trim')
 import * as recall from './recall'

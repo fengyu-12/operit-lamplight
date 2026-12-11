@@ -130,7 +130,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 安装
 
-1. 下载 Release 资产 `com.nyan.turn_guard-1.2.2.toolpkg`（v1.2.2 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
+1. 下载 Release 资产 `com.nyan.turn_guard-1.2.4.toolpkg`（v1.2.4 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
 2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值（三张主卡可折叠，标题行显示当前关键值；折叠状态即时记住，与「保存」无关）
 3. 换版时必须**沿用原文件名**并清掉解包缓存，否则宿主按签名判定「无变化」不会重载
 
@@ -154,6 +154,8 @@ node --check dist/guard.js   # 语法自检
 
 ## 更新记录
 
+- **1.2.4** 修设置页「后台任务」卡的折叠状态不落盘：该卡的折叠键没进 `FOLD_KEYS` 与 `clampConfig` 白名单，点击只改内存，重进设置页总回到预设展开
+- **1.2.3** 修 1.2.2 的静默失败：`bg_arm` 补写 `startedAt`（缺它任务目录永不回收）、仅未完成态重置 `notified`（避免重复通知）、`mkdir`/写盘失败改为返回错误；`bg_start` 写盘失败清理半成品目录；`resolveTaskDir` 不再吞 `config.json` 写失败；通知发送失败回滚 `notified`（不再永久跳过）；tick 按 `chatId` 分组投递；移除半生效的 `appendRecallTool`，常驻工具只留 `directive_converge`；设置页新增「后台任务目录」；`METADATA.version` 与 manifest 同步
 - **1.2.2** 修复 `bg_start` 的哨兵写入：`done` 曾写成空行，导致任务完成被误判「进程消失」。根因是 `sh -c "…"` 的双引号会再展开一层变量，退出码要用两层转义才能到内层脚本
 - **1.2.1** `bg_start` 支持 `taskDir`（跨平台任务根，插件内不含任何平台路径字面量）；`bg_arm` 与 `bg_start` 共用同一条解析链（参数 → 配置 `bgRoot` → 报错）；任务路径用手写 join，不依赖 Node 的 `path`
 - **1.2.0** 新增 `bg_start` 一键挂任务；`bg_arm` 的 `minutes` 改为可选（省略则只在完成 / 进程消失时通知）；`bg/` 里已完成任务 24 小时后自动回收；新增插件 Logo；常驻文案去掉「预计超过 2 分钟」的划线与命令式措辞

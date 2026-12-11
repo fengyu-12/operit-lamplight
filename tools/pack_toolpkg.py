@@ -37,7 +37,7 @@ def main():
         dirs.sort()
         for f in sorted(files):
             rel = os.path.relpath(os.path.join(cur, f), root).replace(os.sep, '/')
-            if rel.endswith('.toolpkg-cache-signature') or '.bak' in rel:
+            if rel.endswith('.toolpkg-cache-signature') or rel.endswith('.d.ts') or '.bak' in rel:
                 continue
             entries.append(rel)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
