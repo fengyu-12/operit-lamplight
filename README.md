@@ -130,7 +130,7 @@ AI 干长活会跑偏：同一个工具反复调、同一个错反复撞、一�
 
 ## 安装
 
-1. 下载 Release 资产 `com.nyan.turn_guard-1.2.7.toolpkg`（v1.2.7 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
+1. 下载 Release 资产 `com.nyan.turn_guard-1.2.8.toolpkg`（v1.2.8 页）；或自行 `npm run build` 后 `python3 tools/pack_toolpkg.py` 出包（`artifacts/` 已被 .gitignore 排除，不进仓库）
 2. 在 Operit 里导入并启用；装好后到「灯火阑珊设置」确认阈值（三张主卡可折叠，标题行显示当前关键值；折叠状态即时记住，与「保存」无关）
 3. 换版时必须**沿用原文件名**并清掉解包缓存，否则宿主按签名判定「无变化」不会重载
 
@@ -154,6 +154,7 @@ node --check dist/guard.js   # 语法自检
 
 ## 更新记录
 
+- **1.2.8** 软提醒文案恢复 1.2.5 版：四处 content 指令（调用超限 / 同参连续失败 / 耗时过久 / 常驻规则）重新写回，并修正 1.2.7 「本次调用已放行」与实际拦截行为相反的措辞。常驻规则仍为静态文本，不拼动态配置值。
 - **1.2.7** 适配 Operit 2.0.0-preview.51 的新历史结构重写裁剪：`preparedHistory` 改为「按消息聚合」，工具结果从 turn 层移入 `parts[]`，旧判据 `turn.kind === TOOL_RESULT` 全量落空（表现为裁剪静默失效、`changed=false`）。现改为两级遍历，只裁 `part.kind === tool_result` 且工具名命中白名单的 part；`stats.saved` 改按 part 级累加，`recall` 的命令参数改从 `argumentsJson` 的结构化路径取。新增五项自检 `turn_guard_self_test`。另修审查遗留：软提醒不再被 `hardBlock` 门禁短路。
 - **1.2.6** 任务目录改双向可见性契约：`bg_arm` / `bg_start` 写盘前由 shell 写探针、插件读回严格比对，覆盖 PowerShell / cmd / Unix 三套分支，通过后 24h 内缓存跳过；插件与 shell 看不到同一路径时直接返回 `ok:false`（`task dir not visible to shell`），不再「写入成功但任务永不触发」。配置持久化失败由 `warning` 改为 `degraded`。新增 `turn_guard_check_dir` 工具与设置页「测试任务目录」。
 - **1.2.5** 修后台任务的通知归属：`toolName` 在生命周期事件里带包前缀（`turn_guard:bg_arm`），旧判断按 `bg_arm` 全等匹配永远为假，任务目录里从没写出过 `chat` 文件，通知只能靠兜底发到当前会话；现在按最后一段比对，每次 `bg_arm` / `bg_start` 都会记下发起会话，并删掉写死的兜底会话 id（无归属时宁可不发、下轮重试）

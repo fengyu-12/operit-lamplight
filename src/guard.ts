@@ -435,24 +435,27 @@ export function onToolLifecycle(ev: any): any {
             action: 'block', reason: decision.reason });
     return decision;
 }
+// 软提醒尾句（1.2.5 原文）：软提醒不是错误，也不计失败。
+const SOFT_TAIL = '这不是错误、不计失败，后续调用正常放行。';
+
 function checkWarning(s: GuardState, now: number): string | undefined {
     if (!cfg.warn || s.warned) return;
     let text;
     if (s.calls >= cfg.softCalls) {
         s.warnKind = 'calls';
-        text = `连续工具调用达到 ${cfg.softCalls} 次`;
+        text = `连续工具调用达到 ${cfg.softCalls} 次：先在 content 里回用户一句当前进度（已拿到什么、还缺什么），再继续。` + SOFT_TAIL;
     }
     else if (s.hardFailures >= cfg.failWarnLimit) {
         s.warnKind = 'errors';
-        text = `连续失败达到 ${cfg.failWarnLimit} 次`;
+        text = '同工具同参数连续失败：在 content 里回用户一句失败原因并停下；原因不明就说尚未查明。';
     }
     else if (cfg.softMs > 0 && now - s.activeSince >= cfg.softMs) {
         s.warnKind = 'time';
-        text = '本轮耗时较久';
+        text = '本轮耗时较久：先在 content 里回用户一句当前进展，再继续。' + SOFT_TAIL;
     }
     if (!text) return;
     s.warned = true;
-    return '【软提醒 · 灯火阑珊】' + text + '，本次调用已放行。';
+    return '【软提醒 · 灯火阑珊】' + text;
 }
 // 兼容导出：宿主无轮内 prompt 注入点，不注册、不消费提醒。
 export function onToolPrompt() {}
@@ -470,7 +473,7 @@ function persistentAdvice() {
         '连续硬失败时，先向用户说明失败原因与已试过的做法，再决定是否换一次实质不同的做法。',
         '同一工具同一参数反复调用视为原地打转，启用硬拦截时会按阻塞处理。',
         '启用硬拦截且达到调用或时长上限时，工具调用会被拒绝；请直接收尾并说明已验证结果、未完成项、阻塞与可行下一步。',
-        '触发式软提醒仅通知用户，不会拦截本次调用，也不计作工具失败。',
+        '触发式软提醒在 content 里回用户一句后继续原任务：它不是错误、不计失败，后续调用正常放行。',
         '历史中的「已裁 N 字符」标记表示该处 terminal 输出被压缩；当轮新产生的输出始终完整，不要为此重跑同一命令。',
         '后台任务可使用 bg_start 一次完成启动与提醒，也可自行准备任务文件后调用 bg_arm。任务完成、进程消失或到点时会通知，无需轮询等待。插件只提醒不干预，要不要在前台等自行判断。',
         '【灯火阑珊·自带工具（非系统内置）】当前工具表里看不到时，先 use_package(\'turn_guard\') 激活：turn_guard_status 查计数器/配置/最近触发事件；turn_guard_config 读改阈值与开关；turn_guard_recall 取回被裁剪的历史原文（省略 command 取最近一次）；bg_arm 给后台任务挂到点提醒；bg_start 一次启动后台任务并挂提醒（可传 taskDir 指定任务根）。',
