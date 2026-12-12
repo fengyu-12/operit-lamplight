@@ -9,28 +9,26 @@ export const LEGACY_BG_DIR = joinTaskDir(ToolPkg.getConfigDir(), 'bg')
 
 let activeTaskRoot: string | null = null
 
-export async function resolveTaskDir(taskDir?: string): Promise<{ root: string | null; configError?: string }> {
-  if (taskDir) {
-    activeTaskRoot = taskDir
-    try {
-      const configPath = joinTaskDir(ToolPkg.getConfigDir(), 'config.json')
-      const made: any = await Tools.Files.mkdir(ToolPkg.getConfigDir(), true)
-      if (!made?.successful) throw new Error('config directory unavailable')
-      let config: any = {}
-      try {
-        const exists: any = await Tools.Files.exists(configPath)
-        if (exists?.exists && !exists.isDirectory) config = JSON.parse((await Tools.Files.read(configPath)).content)
-      } catch (error: any) {
-        if (error instanceof SyntaxError) throw error
-      }
-      config.bgRoot = taskDir
-      const result: any = await Tools.Files.write(configPath, JSON.stringify(config, null, 2), false)
-      if (!result?.operation?.successful) throw new Error('config write failed')
-      return { root: taskDir }
-    } catch (error: any) {
-      return { root: taskDir, configError: String(error?.message || error) }
-    }
+export async function persistTaskRoot(taskDir: string): Promise<{ configError?: string }> {
+  activeTaskRoot = taskDir
+  try {
+    const configPath = joinTaskDir(ToolPkg.getConfigDir(), 'config.json')
+    const made = await Tools.Files.mkdir(ToolPkg.getConfigDir(), true)
+    if (!made?.successful) throw new Error('config directory unavailable')
+    const exists = await Tools.Files.exists(configPath)
+    if (exists?.isDirectory) throw new Error('config write failed: config.json is a directory')
+    const config = exists?.exists ? JSON.parse((await Tools.Files.read(configPath)).content) : {}
+    config.bgRoot = taskDir
+    const result = await Tools.Files.write(configPath, JSON.stringify(config, null, 2), false)
+    if (!result?.operation?.successful) throw new Error('config write failed')
+    return {}
+  } catch (error: any) {
+    return { configError: String(error?.message || error) }
   }
+}
+
+export async function resolveTaskDir(taskDir?: string): Promise<{ root: string | null }> {
+  if (taskDir) return { root: taskDir }
   try {
     const configPath = joinTaskDir(ToolPkg.getConfigDir(), 'config.json')
     const exists: any = await Tools.Files.exists(configPath)
@@ -119,6 +117,77 @@ export async function readText(path: string): Promise<string> {
     return (result && result.content) || ''
   } catch (_) {
     return ''
+  }
+}
+
+const VERIFY_TTL_MS = 24 * 60 * 60 * 1000
+
+export function quoteSh(path: string): string {
+  return "'" + path.replace(/'/g, "'\\''") + "'"
+}
+
+export async function verifyTaskDir(dir: string, force = false): Promise<{ ok: boolean; reason?: string; detail?: string }> {
+  const fail = (why: string) => ({
+    ok: false,
+    reason: 'task dir not visible to shell',
+    detail: why + '；无法确认插件与 shell 指向同一路径，宿主可能已将插件侧路径重写到应用数据目录。',
+  })
+  if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(dir) || /[\x00-\x1f]/.test(dir)) return fail('需要有效的绝对路径')
+
+  const marker = joinTaskDir(dir, '.tg-verified')
+  const remove = async (path: string) => {
+    try { return !!(await Tools.Files.deleteFile(path, false))?.successful } catch (_) { return false }
+  }
+  const rawMarker = await readText(marker)
+  if (!force && rawMarker) {
+    try {
+      const cached = JSON.parse(rawMarker)
+      const age = Date.now() - cached.verifiedAt
+      if (cached.dir === dir && typeof cached.verifiedAt === 'number' && age >= 0 && age < VERIFY_TTL_MS) {
+        const exists = await Tools.Files.exists(dir)
+        if (exists?.exists && exists.isDirectory) return { ok: true }
+      }
+    } catch (_) { /* Invalid cache entries require a fresh probe. */ }
+  }
+  if (rawMarker) await remove(marker)
+
+  const payload = 'tg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
+  const probe = joinTaskDir(dir, '.tg-probe-' + payload)
+  const options = { executorKey: 'turn_guard_check_dir', timeoutMs: 5000 }
+  let shellCleanup: string | undefined
+  let matched = false
+  try {
+    const made = await Tools.Files.mkdir(dir, true)
+    if (!made?.successful) return fail('插件无法创建或访问任务目录')
+    const info = await Tools.System.terminal.info()
+    let command: string
+    if (info.terminalType === 'powershell') {
+      const target = "'" + probe.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&') + "'"
+      command = `Set-Content -LiteralPath ${target} -Value '${payload}' -Encoding Ascii -ErrorAction Stop`
+      shellCleanup = `Remove-Item -LiteralPath ${target} -ErrorAction SilentlyContinue`
+    } else if (info.platform.toLowerCase() === 'windows' && info.terminalType === 'shell') {
+      if (/["%!]/.test(probe)) return fail('此路径含有 cmd 无法安全引用的字符')
+      command = `echo ${payload} > "${probe}"`
+      shellCleanup = `del /q "${probe}"`
+    } else {
+      command = `echo ${payload} > ${quoteSh(probe)}`
+      shellCleanup = `rm -f -- ${quoteSh(probe)}`
+    }
+    const result = await Tools.System.terminal.hiddenExec(command, options)
+    if (result?.timedOut) return fail('shell 写入探针超时')
+    if (result?.exitCode !== 0) return fail('shell 无法写入探针（退出码 ' + result?.exitCode + '）')
+    matched = (await readText(probe)).trim() === payload
+    if (!matched) return fail('shell 已写入探针，但插件未能从同一位置读回')
+    try {
+      await Tools.Files.write(marker, JSON.stringify({ dir, verifiedAt: Date.now() }), false)
+    } catch (_) { /* A cache write failure does not invalidate the probe. */ }
+    return { ok: true }
+  } catch (_) {
+    return fail('无法完成终端与插件的探针校验')
+  } finally {
+    if (shellCleanup && !(matched && await remove(probe))) {
+      try { await Tools.System.terminal.hiddenExec(shellCleanup, options) } catch (_) {}
+    }
   }
 }
 

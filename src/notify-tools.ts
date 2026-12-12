@@ -1,5 +1,5 @@
 /// <reference path="../types/index.d.ts" />
-import { joinTaskDir, parseStatus, readText, resolveTaskDir, taskName } from './notify'
+import { joinTaskDir, parseStatus, persistTaskRoot, quoteSh, readText, resolveTaskDir, taskName, verifyTaskDir } from './notify'
 
 /** UTF-8 安全的纯 JS base64（Operit 运行时可能没有 Buffer）。 */
 function base64Utf8(input: string): string {
@@ -23,6 +23,29 @@ function base64Utf8(input: string): string {
   return out
 }
 
+async function checkJobDir(dir: string) {
+  const verification = await verifyTaskDir(dir)
+  if (verification.ok) return null
+  return {
+    ok: false as const,
+    reason: 'task dir not visible to shell',
+    detail: verification.detail,
+    next: '改填 /data/user/0/app.operit/files/bgtask，或到设置页用「测试任务目录」验证',
+  }
+}
+
+async function rootPersistenceResult(override: string | undefined, root: string) {
+  if (!override) return {}
+  const { configError } = await persistTaskRoot(root)
+  return configError ? { degraded: { code: 'bgRoot_not_persisted' as const, message: 'cannot persist bgRoot: ' + configError } } : {}
+}
+
+export async function checkTaskRoot(args?: { dir?: string }) {
+  const resolved = args?.dir === undefined ? (await resolveTaskDir()).root : String(args.dir).trim()
+  if (!resolved) return { ok: false, resolved: null, detail: '未设置任务目录，请先填写绝对路径' }
+  const result = await verifyTaskDir(resolved, true)
+  return { ok: result.ok, resolved, detail: result.detail ?? '插件与终端可访问同一目录' }
+}
 
 /** 设置一次性到点检查；只写 deadlineAt，不启动/不终止任务。 */
 export async function bg_arm(args: { name?: string; minutes?: number; taskDir?: string }) {
@@ -35,10 +58,10 @@ export async function bg_arm(args: { name?: string; minutes?: number; taskDir?: 
   const taskRoot = resolved.root
   if (!taskRoot) return { ok: false, reason: 'need taskDir: shell cannot use plugin config dir' }
   const dir = joinTaskDir(taskRoot, name)
+  const unavailable = await checkJobDir(dir)
+  if (unavailable) return unavailable
   let status: any
   try {
-    const made: any = await Tools.Files.mkdir(dir, true)
-    if (!made?.successful) return { ok: false, reason: 'cannot write task dir: ' + dir }
     status = parseStatus(await readText(dir + '/status.json'))
     if (minutes !== undefined && minutes > 0) status.deadlineAt = Date.now() + minutes * 60000
     else delete status.deadlineAt
@@ -49,8 +72,7 @@ export async function bg_arm(args: { name?: string; minutes?: number; taskDir?: 
   } catch (_) {
     return { ok: false, reason: 'cannot write task dir: ' + dir }
   }
-  const warning = resolved.configError ? 'cannot persist bgRoot: ' + resolved.configError : undefined
-  return { ...(minutes !== undefined && minutes > 0 ? { ok: true, name, deadlineAt: status.deadlineAt } : { ok: true, name }), ...(warning ? { warning } : {}) }
+  return { ok: true, name, ...(status.deadlineAt !== undefined ? { deadlineAt: status.deadlineAt } : {}), ...await rootPersistenceResult(args.taskDir, taskRoot) }
 }
 
 /** Start a background command and register its completion monitor. */
@@ -66,6 +88,8 @@ export async function bg_start(args: { name?: string; cmd?: string; minutes?: nu
   const taskRoot = resolved.root
   if (!taskRoot) return { ok: false, reason: 'need taskDir: shell cannot use plugin config dir' }
   const dir = joinTaskDir(taskRoot, name)
+  const unavailable = await checkJobDir(dir)
+  if (unavailable) return unavailable
   const existingPid = (await readText(dir + '/pid')).trim()
   if (existingPid) {
     const procPath = '/proc/' + existingPid
@@ -80,11 +104,9 @@ export async function bg_start(args: { name?: string; cmd?: string; minutes?: nu
 
   const cleanup = async () => { try { await Tools.Files.deleteFile(dir, true) } catch (_) {} }
   const startedAt = Date.now()
-  const status: any = { startedAt }
+  const status: { startedAt: number; notified: boolean; deadlineAt?: number } = { startedAt, notified: false }
   if (minutes !== undefined && minutes > 0) status.deadlineAt = startedAt + minutes * 60000
   try {
-    const made: any = await Tools.Files.mkdir(dir, true)
-    if (!made?.successful) return { ok: false, reason: 'cannot write task dir: ' + dir }
     const cmdWritten: any = await Tools.Files.write(dir + '/cmd', cmd, false)
     if (!cmdWritten?.operation?.successful) { await cleanup(); return { ok: false, reason: 'cannot write task dir: ' + dir } }
     const statusWritten: any = await Tools.Files.write(dir + '/status.json', JSON.stringify(status), false)
@@ -95,9 +117,9 @@ export async function bg_start(args: { name?: string; cmd?: string; minutes?: nu
   }
   const b64 = base64Utf8(cmd)
   const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? args.cwd : ''
-  const cdPart = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' && ` : ''
-  const quotedDir = dir.replace(/'/g, "'\\''")
-  const shellCommand = `${cdPart}output=$(nohup sh -c "$(echo ${b64} | base64 -d); result=\\$?; echo \\$result > '${quotedDir}/done'" > '${quotedDir}/log' 2>&1 </dev/null & echo $!) && echo "$output"`
+  const cdPart = cwd ? `cd ${quoteSh(cwd)} && ` : ''
+  const runJob = 'sh -c "$1"; result=$?; echo "$result" > "$2"'
+  const shellCommand = `${cdPart}output=$(nohup sh -c ${quoteSh(runJob)} sh "$(echo ${b64} | base64 -d)" ${quoteSh(joinTaskDir(dir, 'done'))} > ${quoteSh(joinTaskDir(dir, 'log'))} 2>&1 </dev/null & echo $!) && echo "$output"`
   const result: any = await Tools.System.terminal.hiddenExec(shellCommand, { executorKey: 'turn_guard_bg_start', timeoutMs: 10000 })
   const output = String(result?.output || result?.stdout || result?.content || '')
   const pidWord = output.trim().split(/\s+/).pop() || ''
@@ -115,10 +137,5 @@ export async function bg_start(args: { name?: string; cmd?: string; minutes?: nu
   } catch (_) {
     return { ok: false, reason: 'cannot write task dir: ' + dir }
   }
-  const armed = await bg_arm({ name, minutes, taskDir: taskRoot })
-  if (!armed.ok) return armed
-  const warning = resolved.configError ? 'cannot persist bgRoot: ' + resolved.configError : undefined
-  return minutes !== undefined && minutes > 0
-    ? { ok: true, name, pid, deadlineAt: status.deadlineAt, ...(warning ? { warning } : {}) }
-    : { ok: true, name, pid, ...(warning ? { warning } : {}) }
+  return { ok: true, name, pid, ...(status.deadlineAt !== undefined ? { deadlineAt: status.deadlineAt } : {}), ...await rootPersistenceResult(args.taskDir, taskRoot) }
 }

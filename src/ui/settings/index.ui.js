@@ -209,6 +209,10 @@ async function Screen(ctx) {
     var showBehaviorPair = ctx.useState("showBehavior", true);
     var showTrimPair = ctx.useState("showTrim", false);
     var showBgPair = ctx.useState("showBg", true);
+    var dirChecking = ctx.useState("dirChecking", false);
+    var dirCheck = ctx.useState("dirCheck", null);
+    var diagnosing = ctx.useState("diagnosing", false);
+    var diagnostic = ctx.useState("diagnostic", null);
     var showQuotaPair = ctx.useState("showQuota", false);
     var showRepeatPair = ctx.useState("showRepeat", false);
     var bootedPair = ctx.useState("booted", false);
@@ -520,7 +524,7 @@ async function Screen(ctx) {
         ctx.UI.Column({ fillMaxWidth: true, padding: 12, spacing: 2 }, [
             foldHeader("行为设置", behaviorSummary(), showBehavior, "behavior"),
             showBehavior.value ? ctx.UI.Column({ fillMaxWidth: true }, [
-                toggleRow("达到上限时拦截", "hardBlock", "触及硬阈值后拒绝工具调用，而非仅作提示"),
+                toggleRow("达到上限时拦截", "hardBlock", "触及硬阈值后拒绝工具调用，不影响软提醒开关"),
                 toggleRow("常驻收敛规则", "adviceEnabled", "将收敛规则加入系统提示，与触发式提醒独立"),
                 toggleRow("接近阈值时提醒", "warn", "达到软阈值、时长到点或同一做法连续失败时，注入一次提醒，不中断执行")
             ]) : ctx.UI.Spacer({ height: 0 })
@@ -592,7 +596,25 @@ async function Screen(ctx) {
     ]));
 
     // 后台任务目录
-    var bgRootSummary = String((draft.value && draft.value.bgRoot) || '').trim() || "未设置";
+    var bgDraft = String((draft.value && draft.value.bgRoot) || '').trim();
+    var bgRootSummary = bgDraft || "未设置";
+    async function testTaskDir() {
+        if (dirChecking[0] || !bgDraft) return;
+        dirChecking[1](true);
+        dirCheck[1](null);
+        try {
+            var raw = await ctx.callTool("turn_guard:turn_guard_check_dir", { dir: bgDraft });
+            var res = deepUnwrap(raw);
+            if (!res || typeof res.ok !== "boolean" || typeof res.detail !== "string") {
+                throw new Error("目录测试响应无效");
+            }
+            dirCheck[1]({ dir: bgDraft, ok: res.ok, detail: res.detail });
+        } catch (e) {
+            dirCheck[1]({ dir: bgDraft, ok: false, detail: e && e.message ? e.message : String(e) });
+        } finally {
+            dirChecking[1](false);
+        }
+    }
     cards.push(ctx.UI.Card({ fillMaxWidth: true, shape: { cornerRadius: 12 } }, [
         ctx.UI.Column({ fillMaxWidth: true, padding: 12, spacing: 6 }, [
             foldHeader("后台任务", bgRootSummary, showBg, "bg"),
@@ -603,6 +625,7 @@ async function Screen(ctx) {
                         var next = Object.assign({}, draft.value || {});
                         next.bgRoot = value;
                         draft.set(next);
+                        dirCheck[1](null);
                     },
                     singleLine: true,
                     maxLines: 1,
@@ -610,7 +633,15 @@ async function Screen(ctx) {
                     placeholder: "留空则在 bg_start 中传 taskDir",
                     style: { fontSize: 14 }
                 }),
-                ctx.UI.Text({ text: "任务文件目录，必须是终端与插件都能访问的绝对路径；留空则每次需在 bg_start 里传 taskDir。示例：Android /data/user/0/app.operit/files/bgtask；Windows C:\\Users\\<你>\\AppData\\Local\\Operit\\bg；Linux/macOS ~/.operit/bg", style: "labelSmall", color: "#888888" })
+                ctx.UI.Text({ text: "任务文件目录，必须是终端与插件都能访问的绝对路径；留空则每次需在 bg_start 里传 taskDir。示例：Android /data/user/0/app.operit/files/bgtask；Windows C:\\Users\\<你>\\AppData\\Local\\Operit\\bg", style: "labelSmall", color: "#888888" }),
+                ctx.UI.OutlinedButton({ enabled: !!bgDraft && !dirChecking[0], onClick: testTaskDir }, [
+                    ctx.UI.Text({ text: dirChecking[0] ? "测试中…" : "测试任务目录" })
+                ]),
+                dirCheck[0] && dirCheck[0].dir === bgDraft ? ctx.UI.Text({
+                    text: (dirCheck[0].ok ? "通过：" : "失败：") + dirCheck[0].detail,
+                    style: "labelSmall",
+                    color: dirCheck[0].ok ? "#2E7D32" : "#C62828"
+                }) : ctx.UI.Spacer({ height: 0 })
             ]) : ctx.UI.Spacer({ height: 0 })
         ])
     ]));
@@ -666,6 +697,36 @@ async function Screen(ctx) {
             ])
         ])
     ]));
+
+    async function runDiagnostics() {
+        if (diagnosing[0]) return;
+        diagnosing[1](true);
+        diagnostic[1](null);
+        try {
+            var res = deepUnwrap(await ctx.callTool("turn_guard:turn_guard_self_test", {}));
+            if (!res || typeof res.ok !== "boolean" || !Array.isArray(res.failed) ||
+                !res.failed.every(function (item) { return typeof item === "string"; }) ||
+                res.ok !== (res.failed.length === 0)) {
+                throw new Error("诊断响应无效");
+            }
+            diagnostic[1](res);
+        } catch (e) {
+            diagnostic[1]({ ok: false, failed: [e && e.message ? e.message : String(e)] });
+        } finally {
+            diagnosing[1](false);
+        }
+    }
+    cards.push(ctx.UI.OutlinedButton({ enabled: !diagnosing[0], onClick: runDiagnostics }, [
+        ctx.UI.Text({ text: diagnosing[0] ? "诊断中…" : "诊断" })
+    ]));
+    if (diagnostic[0]) {
+        var diagnosticColor = diagnostic[0].ok ? "#2E7D32" : "#C62828";
+        cards.push(ctx.UI.Column({ fillMaxWidth: true, spacing: 3 }, [
+            ctx.UI.Text({ text: diagnostic[0].ok ? "诊断通过" : "诊断失败", color: diagnosticColor })
+        ].concat(diagnostic[0].failed.map(function (item) {
+            return ctx.UI.Text({ text: item, style: "bodySmall", color: diagnosticColor });
+        }))));
+    }
 
     // 最近事件（折叠）
     var recentEvents = (status.value && status.value.recentEvents) || [];

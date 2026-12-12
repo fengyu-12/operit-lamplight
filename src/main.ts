@@ -34,7 +34,7 @@ export function turnGuardHistory(ev: any) {
   try {
     const p = (ev && ev.eventPayload) || {}
     if (p.stage !== 'after_prepare_history') return null
-    const turns = p.preparedHistory
+    const turns: trim.TurnLike[] = p.preparedHistory
     if (!Array.isArray(turns)) return null
     const cfg = getTrimConfig()
     const out = trim.trimHistory(turns, cfg)
@@ -45,22 +45,24 @@ export function turnGuardHistory(ev: any) {
     const chatId = typeof p.chatId === 'string' ? p.chatId : ''
     for (let i = 0; i < turns.length; i++) {
       if (out[i] === turns[i]) continue
-      const saved = trim.codePointLength(turns[i].content as string) - trim.codePointLength((out[i] as any).content as string)
-      const toolName = turns[i].toolName ?? ''
-      stats.cut += 1
-      stats.saved += saved
-      stats.savedByTool[toolName] = (stats.savedByTool[toolName] ?? 0) + saved
-      // 只缓存「真正被裁」的条目；仅剥壳、正文仍完整的不进缓存，否则会抢占无参 recall 的最近一条。
-      if (!recall.TRIMMED_RE.test(String((out[i] as any).content || ''))) continue
-      written.push({
-        content: trim.isTerminalTool(toolName)
-          ? trim.unwrapTerminal(turns[i].content as string, toolName)
-          : String(turns[i].content ?? ''),
-        toolName,
-        command: recall.extractParam(turns as any, i),
-        at: Date.now(),
-        chatId,
-      })
+      const before = turns[i].parts
+      const after = out[i].parts
+      if (!before || !after) continue
+      for (let j = 0; j < before.length; j++) {
+        if (before[j] === after[j]) continue
+        const { content, toolName } = before[j]
+        const cropped = after[j].content
+        if (typeof content !== 'string' || typeof cropped !== 'string' || typeof toolName !== 'string') continue
+        const saved = trim.codePointLength(content) - trim.codePointLength(cropped)
+        stats.cut += 1
+        stats.saved += saved
+        stats.savedByTool[toolName] = (stats.savedByTool[toolName] ?? 0) + saved
+        // 仅剥壳、正文仍完整的条目不抢占无参 recall 的最近一条。
+        if (!recall.TRIMMED_RE.test(cropped)) continue
+        const original = trim.unwrapTerminal(content, toolName)
+        if (cropped === original.replace(/\r\n/g, '\n')) continue
+        written.push({ content: original, toolName, command: recall.extractParam(before, j), at: Date.now(), chatId })
+      }
     }
     // 一批可能超过 8 条，取最新的 8 条（历史顺序旧→新，保留末尾）
     if (written.length) recall.persistBatch(written.slice(-8)).catch(() => { /* best effort */ })

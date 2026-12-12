@@ -2,7 +2,7 @@
 /* METADATA
 {
   "name": "turn_guard",
-  "version": "1.2.5",
+  "version": "1.2.7",
   "display_name": { "zh": "灯火阑珊", "en": "Turn Guard" },
   "description": {
     "zh": "对单轮任务做收敛判定：调用次数、同参重复、连续失败三路计数，超阈值时提醒或拦截，并按原因给出对应的收尾指令。",
@@ -26,6 +26,15 @@
       "description": {
         "zh": "返回当前计数器、配置与最近触发事件，用于排查「刚才为什么被拦」。",
         "en": "Returns current guard counters and last events (verification only, no side effects)."
+      },
+      "parameters": []
+    },
+    {
+      "name": "turn_guard_self_test",
+      "display": { "label": { "zh": "诊断", "en": "Diagnostics" }, "icon": "info" },
+      "description": {
+        "zh": "检查裁剪与拦截的兼容性约定，返回通过状态与失败项。",
+        "en": "Checks trimming and interception contracts and returns any failed checks."
       },
       "parameters": []
     },
@@ -71,6 +80,17 @@
           },
           "required": false
         }
+      ]
+    },
+    {
+      "name": "turn_guard_check_dir",
+      "display": { "label": { "zh": "测试任务目录", "en": "Check task directory" }, "icon": "folder" },
+      "description": {
+        "zh": "实测终端和插件是否访问同一任务目录；不修改 bgRoot。",
+        "en": "Checks whether the terminal and plugin see the same task directory without changing bgRoot."
+      },
+      "parameters": [
+        { "name": "dir", "type": "string", "description": { "zh": "要测试的绝对路径（省略则使用 bgRoot）", "en": "Absolute path to test (defaults to bgRoot)" }, "required": false }
       ]
     },
     {
@@ -140,11 +160,14 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.bg_arm = bg_arm;
 exports.bg_start = bg_start;
+exports.turn_guard_check_dir = turn_guard_check_dir;
 exports.turn_guard_status = turn_guard_status;
+exports.turn_guard_self_test = turn_guard_self_test;
 exports.turn_guard_config = turn_guard_config;
 exports.turn_guard_recall = turn_guard_recall;
 const guard_1 = require("./guard");
 const recall = __importStar(require("./recall"));
+const trim_1 = require("./trim");
 const notify_tools_1 = require("./notify-tools");
 const notify_tools_2 = require("./notify-tools");
 function bg_arm(args) {
@@ -153,9 +176,15 @@ function bg_arm(args) {
 function bg_start(args) {
     return (0, notify_tools_2.bg_start)(args);
 }
+function turn_guard_check_dir(args) {
+    return (0, notify_tools_1.checkTaskRoot)(args);
+}
 /** 返回当前计数器；供 package exec 验收，不产生副作用。 */
 async function turn_guard_status() {
     return (0, guard_1.readStatus)();
+}
+function turn_guard_self_test() {
+    return (0, trim_1.selfTest)();
 }
 /** 读写阈值配置：get 只读；set 接收部分字段补丁并立即生效；reset 恢复默认。 */
 async function turn_guard_config(args) {

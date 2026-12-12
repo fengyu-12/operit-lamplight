@@ -1,14 +1,22 @@
 /// <reference path="../types/index.d.ts" />
 
+import { TRIMMED_RE } from './recall'
+
 /**
- * 历史裁剪：把历史里超长的 TOOL_RESULT 压成「头 + 标记 + 尾」。
+ * 历史裁剪：把历史里超长的 tool_result part 压成「头 + 可选尾 + 标记」。
  * 口径：一律按 Unicode 码点（Array.from），不是字节也不是 UTF-16 长度。
  * 只改「发模型的副本」，库里原文不动；确定性强，同输入同输出，不抖前缀。
  */
 
 // 只裁这些工具的结果；其余工具结果原样保留（ 2026-11-30 用户指定 ）。
-// 空数组 = 不限制，回到“所有超长 tool_result 都裁”。
+// 空数组也回退默认名单，避免误裁其他工具的文件正文。
 export const DEFAULT_TRIM_ONLY_TOOLS: string[] = ['super_admin:terminal']
+
+export const INTERCEPT_EVENT = 'tool_call_intercept' satisfies ToolPkg.ToolLifecycleEventName
+
+export function blockDecision(reason: string): ToolPkg.ToolLifecycleHookObjectResult {
+  return { action: 'block', reason }
+}
 
 function toolMatches(name: unknown, pattern: string): boolean {
   if (typeof name !== 'string' || !name) return false
@@ -32,10 +40,17 @@ export interface TrimConfig {
   trimOnlyTools?: string[]
 }
 
-export interface TurnLike {
+export interface PartLike {
   kind?: string
   content?: unknown
-  toolName?: string
+  toolName?: string | null
+  arguments?: unknown
+  argumentsJson?: unknown
+  [key: string]: unknown
+}
+
+export interface TurnLike {
+  parts?: PartLike[]
   [key: string]: unknown
 }
 
@@ -93,7 +108,7 @@ function takeTail(text: string, maxLines: number, maxChars: number, headCovered:
   return Array.from(lines).slice(-maxChars).join('')
 }
 
-/** 短内容只在剥壳有收益时替换，超阈内容保留残头和标记。 */
+/** 短 part 内容只在剥壳有收益时替换，超阈内容保留残头、可选尾和末尾标记。 */
 export function trimContent(text: string, cfg: TrimConfig, toolName: string): string | null {
   try {
     const { trimMaxChars: max, trimHeadChars: headSize, trimTailChars: tailSize } = cfg
@@ -115,26 +130,20 @@ export function trimContent(text: string, cfg: TrimConfig, toolName: string): st
 
     let head = takeHead(norm, lines, headSize)
     const marker = trimMarker(total, toolName)
+    const markerSize = codePointLength(marker)
+    const headBudget = Math.max(0, max - markerSize - 1)
+    if (codePointLength(head) > headBudget) head = Array.from(head).slice(0, headBudget).join('')
     const headCovered = codePointLength(head)
-    let tail = takeTail(norm, lines, tailSize, headCovered)
-    let out = head + '\n' + marker + (tail ? '\n' + tail : '')
-    if (codePointLength(out) > max) {
-      const tailBudget = Math.max(0, max - codePointLength(head) - codePointLength(marker) - 2)
-      tail = takeTail(norm, lines, tailBudget, headCovered)
-      out = head + '\n' + marker + (tail ? '\n' + tail : '')
-    }
-    if (codePointLength(out) > max) {
-      const headBudget = Math.max(0, max - codePointLength(marker) - 1)
-      head = Array.from(head).slice(0, headBudget).join('')
-      out = head + '\n' + marker
-    }
-    return out
+    const tailBudget = max - markerSize - headCovered - (head ? 2 : 1)
+    const tail = takeTail(norm, lines, Math.min(tailSize, tailBudget), headCovered)
+    const out = [head, tail, marker].filter(Boolean).join('\n')
+    return codePointLength(out) < codePointLength(text) ? out : null
   } catch {
     return null
   }
 }
 
-/** 遍历历史，只动 TOOL_RESULT；有改动返回新数组，无改动返回 null。抛异常一律扫回 null。 */
+/** 逐消息遍历 parts；只复制有改动的 part、消息和历史数组。 */
 export function trimHistory(
   turns: TurnLike[] | null | undefined,
   cfg: TrimConfig | null | undefined
@@ -142,19 +151,52 @@ export function trimHistory(
   try {
     if (!Array.isArray(turns) || !cfg || typeof cfg !== 'object' || cfg.trimEnabled === false) return null
     const skipTools = Array.isArray(cfg.trimSkipTools) ? cfg.trimSkipTools : []
-    const onlyTools = Array.isArray(cfg.trimOnlyTools) ? cfg.trimOnlyTools : DEFAULT_TRIM_ONLY_TOOLS
+    const onlyTools = Array.isArray(cfg.trimOnlyTools) && cfg.trimOnlyTools.length > 0
+      ? cfg.trimOnlyTools : DEFAULT_TRIM_ONLY_TOOLS
     let changed = false
     const out = turns.map((turn) => {
-      if (!turn || turn.kind !== 'TOOL_RESULT' || typeof turn.content !== 'string' ||
-        skipTools.indexOf(turn.toolName as string) !== -1) return turn
-      if (onlyTools.length > 0 && !onlyTools.some((p) => toolMatches(turn.toolName, p))) return turn
-      const content = trimContent(turn.content, cfg, turn.toolName as string)
-      if (content === null) return turn
+      if (!Array.isArray(turn?.parts)) return turn
+      let turnChanged = false
+      const parts = turn.parts.map((part) => {
+        if (part?.kind !== 'tool_result' || typeof part.content !== 'string') return part
+        const { toolName } = part
+        if (typeof toolName !== 'string' || skipTools.includes(toolName)) return part
+        if (!onlyTools.some((p) => toolMatches(toolName, p))) return part
+        const content = trimContent(part.content, cfg, toolName)
+        if (content === null) return part
+        turnChanged = true
+        return { ...part, content }
+      })
+      if (!turnChanged) return turn
       changed = true
-      return { ...turn, content }
+      return { ...turn, parts }
     })
     return changed ? out : null
   } catch (e) {
     return null
   }
+}
+
+export function selfTest(): { ok: boolean; failed: string[] } {
+  const failed: string[] = []
+  const check = (name: string, assertion: () => boolean) => {
+    try { if (assertion()) return } catch { /* report and continue */ }
+    failed.push(name)
+  }
+  const toolName = 'super_admin:terminal'
+  check('terminal-json', () => unwrapTerminal('{"output":["ab","cd"],"status":"completed"}', toolName) === 'abcd')
+  check('terminal-whitelist', () => DEFAULT_TRIM_ONLY_TOOLS.some(p => toolMatches(toolName, p) && toolMatches('terminal', p)))
+  check('trim-marker', () => TRIMMED_RE.test(trimMarker(100, toolName)))
+  check('intercept-block-reason', () => {
+    const result = blockDecision('probe')
+    return INTERCEPT_EVENT === 'tool_call_intercept' && result.action === 'block' && result.reason === 'probe'
+  })
+  check('turn-parts', () => {
+    const result = { kind: 'tool_result', toolName, content: 'x'.repeat(100) }
+    const markdown = { kind: 'markdown', content: result.content }
+    const cfg = { trimMaxChars: 40, trimHeadChars: 4, trimTailChars: 0 }
+    const parts = trimHistory([{ kind: 'ASSISTANT', content: '', parts: [markdown, result] }], cfg)?.[0].parts
+    return parts?.[0] === markdown && parts[1].content === 'xxxx\n[已裁 100 字符·terminal]'
+  })
+  return { ok: failed.length === 0, failed }
 }

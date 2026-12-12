@@ -3,6 +3,8 @@
  * 纯 TypeScript / CommonJS；不使用 Node 内置模块，文件读写全部走 Tools.Files.*
  */
 
+import type { PartLike } from './trim';
+
 declare const ToolPkg: any;
 declare const Tools: any;
 
@@ -214,34 +216,37 @@ async function readRecall(command?: string): Promise<any> {
   }
 }
 
-/** HTML 实体反转义（&amp; 必须最后处理） */
-function unescapeEntities(s: string): string {
-  return s
-    .split('&quot;').join('"')
-    .split('&#39;').join("'")
-    .split('&lt;').join('<')
-    .split('&gt;').join('>')
-    .split('&amp;').join('&');
+function findCommand(value: unknown, seen = new Set<object>()): string | undefined {
+  if (!value || typeof value !== 'object' || seen.has(value)) return undefined;
+  seen.add(value);
+  const obj = value as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(obj, 'command')) {
+    const command = obj.command;
+    if (typeof command === 'string') return command;
+    if (command && typeof command === 'object') {
+      const typed = command as Record<string, unknown>;
+      if (typed.kind === 'string' && typeof typed.text === 'string') return typed.text;
+    }
+  }
+  for (const child of Object.values(obj)) {
+    const command = findCommand(child, seen);
+    if (command !== undefined) return command;
+  }
+  return undefined;
 }
 
-/**
- * 从 resultIdx-1 向回最多 4 条找 TOOL_CALL，遇 USER 停；
- * 取 content 反转义后匹配 "command":"..."。遇到最近的 TOOL_CALL 即定论：
- * 它没有 command 就返回空串，不再向前贴更早命令。
- */
-export function extractParam(turns: any[], resultIdx: number): string {
+function parseArguments(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return undefined; }
+}
+
+/** 只看同一消息中结果之前最近的 tool_call，不借用更早调用的命令。 */
+export function extractParam(parts: PartLike[], resultIdx: number): string {
   try {
-    const list = Array.isArray(turns) ? turns : [];
-    for (let k = resultIdx - 1, steps = 0; k >= 0 && steps < 4; k--, steps++) {
-      const t: any = list[k];
-      if (!t) continue;
-      const kind = String(t.kind || '');
-      if (kind === 'USER') break;
-      if (kind !== 'TOOL_CALL') continue;
-      const raw = unescapeEntities(String(t.content || ''));
-      const m = /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(raw);
-      if (!m) return '';
-      return m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    for (let k = resultIdx - 1; k >= 0; k--) {
+      const part = parts[k];
+      if (part?.kind !== 'tool_call') continue;
+      return findCommand(parseArguments(part.arguments)) ?? findCommand(parseArguments(part.argumentsJson)) ?? '';
     }
     return '';
   } catch (_e) {

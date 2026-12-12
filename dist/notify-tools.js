@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.checkTaskRoot = checkTaskRoot;
 exports.bg_arm = bg_arm;
 exports.bg_start = bg_start;
 /// <reference path="../types/index.d.ts" />
@@ -29,6 +30,30 @@ function base64Utf8(input) {
     }
     return out;
 }
+async function checkJobDir(dir) {
+    const verification = await (0, notify_1.verifyTaskDir)(dir);
+    if (verification.ok)
+        return null;
+    return {
+        ok: false,
+        reason: 'task dir not visible to shell',
+        detail: verification.detail,
+        next: '改填 /data/user/0/app.operit/files/bgtask，或到设置页用「测试任务目录」验证',
+    };
+}
+async function rootPersistenceResult(override, root) {
+    if (!override)
+        return {};
+    const { configError } = await (0, notify_1.persistTaskRoot)(root);
+    return configError ? { degraded: { code: 'bgRoot_not_persisted', message: 'cannot persist bgRoot: ' + configError } } : {};
+}
+async function checkTaskRoot(args) {
+    const resolved = args?.dir === undefined ? (await (0, notify_1.resolveTaskDir)()).root : String(args.dir).trim();
+    if (!resolved)
+        return { ok: false, resolved: null, detail: '未设置任务目录，请先填写绝对路径' };
+    const result = await (0, notify_1.verifyTaskDir)(resolved, true);
+    return { ok: result.ok, resolved, detail: result.detail ?? '插件与终端可访问同一目录' };
+}
 /** 设置一次性到点检查；只写 deadlineAt，不启动/不终止任务。 */
 async function bg_arm(args) {
     const name = String((args && args.name) || '');
@@ -41,11 +66,11 @@ async function bg_arm(args) {
     if (!taskRoot)
         return { ok: false, reason: 'need taskDir: shell cannot use plugin config dir' };
     const dir = (0, notify_1.joinTaskDir)(taskRoot, name);
+    const unavailable = await checkJobDir(dir);
+    if (unavailable)
+        return unavailable;
     let status;
     try {
-        const made = await Tools.Files.mkdir(dir, true);
-        if (!made?.successful)
-            return { ok: false, reason: 'cannot write task dir: ' + dir };
         status = (0, notify_1.parseStatus)(await (0, notify_1.readText)(dir + '/status.json'));
         if (minutes !== undefined && minutes > 0)
             status.deadlineAt = Date.now() + minutes * 60000;
@@ -62,8 +87,7 @@ async function bg_arm(args) {
     catch (_) {
         return { ok: false, reason: 'cannot write task dir: ' + dir };
     }
-    const warning = resolved.configError ? 'cannot persist bgRoot: ' + resolved.configError : undefined;
-    return { ...(minutes !== undefined && minutes > 0 ? { ok: true, name, deadlineAt: status.deadlineAt } : { ok: true, name }), ...(warning ? { warning } : {}) };
+    return { ok: true, name, ...(status.deadlineAt !== undefined ? { deadlineAt: status.deadlineAt } : {}), ...await rootPersistenceResult(args.taskDir, taskRoot) };
 }
 /** Start a background command and register its completion monitor. */
 async function bg_start(args) {
@@ -78,6 +102,9 @@ async function bg_start(args) {
     if (!taskRoot)
         return { ok: false, reason: 'need taskDir: shell cannot use plugin config dir' };
     const dir = (0, notify_1.joinTaskDir)(taskRoot, name);
+    const unavailable = await checkJobDir(dir);
+    if (unavailable)
+        return unavailable;
     const existingPid = (await (0, notify_1.readText)(dir + '/pid')).trim();
     if (existingPid) {
         const procPath = '/proc/' + existingPid;
@@ -94,13 +121,10 @@ async function bg_start(args) {
     }
     catch (_) { } };
     const startedAt = Date.now();
-    const status = { startedAt };
+    const status = { startedAt, notified: false };
     if (minutes !== undefined && minutes > 0)
         status.deadlineAt = startedAt + minutes * 60000;
     try {
-        const made = await Tools.Files.mkdir(dir, true);
-        if (!made?.successful)
-            return { ok: false, reason: 'cannot write task dir: ' + dir };
         const cmdWritten = await Tools.Files.write(dir + '/cmd', cmd, false);
         if (!cmdWritten?.operation?.successful) {
             await cleanup();
@@ -118,9 +142,9 @@ async function bg_start(args) {
     }
     const b64 = base64Utf8(cmd);
     const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? args.cwd : '';
-    const cdPart = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' && ` : '';
-    const quotedDir = dir.replace(/'/g, "'\\''");
-    const shellCommand = `${cdPart}output=$(nohup sh -c "$(echo ${b64} | base64 -d); result=\\$?; echo \\$result > '${quotedDir}/done'" > '${quotedDir}/log' 2>&1 </dev/null & echo $!) && echo "$output"`;
+    const cdPart = cwd ? `cd ${(0, notify_1.quoteSh)(cwd)} && ` : '';
+    const runJob = 'sh -c "$1"; result=$?; echo "$result" > "$2"';
+    const shellCommand = `${cdPart}output=$(nohup sh -c ${(0, notify_1.quoteSh)(runJob)} sh "$(echo ${b64} | base64 -d)" ${(0, notify_1.quoteSh)((0, notify_1.joinTaskDir)(dir, 'done'))} > ${(0, notify_1.quoteSh)((0, notify_1.joinTaskDir)(dir, 'log'))} 2>&1 </dev/null & echo $!) && echo "$output"`;
     const result = await Tools.System.terminal.hiddenExec(shellCommand, { executorKey: 'turn_guard_bg_start', timeoutMs: 10000 });
     const output = String(result?.output || result?.stdout || result?.content || '');
     const pidWord = output.trim().split(/\s+/).pop() || '';
@@ -140,11 +164,5 @@ async function bg_start(args) {
     catch (_) {
         return { ok: false, reason: 'cannot write task dir: ' + dir };
     }
-    const armed = await bg_arm({ name, minutes, taskDir: taskRoot });
-    if (!armed.ok)
-        return armed;
-    const warning = resolved.configError ? 'cannot persist bgRoot: ' + resolved.configError : undefined;
-    return minutes !== undefined && minutes > 0
-        ? { ok: true, name, pid, deadlineAt: status.deadlineAt, ...(warning ? { warning } : {}) }
-        : { ok: true, name, pid, ...(warning ? { warning } : {}) };
+    return { ok: true, name, pid, ...(status.deadlineAt !== undefined ? { deadlineAt: status.deadlineAt } : {}), ...await rootPersistenceResult(args.taskDir, taskRoot) };
 }

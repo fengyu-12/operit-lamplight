@@ -14,6 +14,7 @@ exports.onSystemPrompt = onSystemPrompt;
 exports.recordTrimStats = recordTrimStats;
 exports.flushEvents = flushEvents;
 exports.readStatus = readStatus;
+const trim = require("./trim");
 exports.DEFAULTS = {
     softCalls: 8,
     softMs: 5 * 60000,
@@ -33,7 +34,7 @@ exports.DEFAULTS = {
     trimHeadChars: 0,
     trimTailChars: 0,
     trimSkipTools: [],
-    trimOnlyTools: ['super_admin:terminal'],
+    trimOnlyTools: trim.DEFAULT_TRIM_ONLY_TOOLS.slice(),
     trimHeadLines: 4,
     uiFold: {}, // 设置页卡片折叠态
 };
@@ -46,7 +47,7 @@ const RECENT_MAX = 5;
 // ===== v0.6.0：元工具白名单 =====
 // 配置/状态工具只读写本地配置与计数器，不产生外部副作用；
 // 它们若也被自身预算拦住，硬停后就无法自救（改配置也调不动）。
-const EXEMPT_TOOLS = ['turn_guard_config', 'turn_guard_status', 'turn_guard_recall'];
+const EXEMPT_TOOLS = ['turn_guard_config', 'turn_guard_status', 'turn_guard_recall', 'turn_guard_self_test'];
 function isExemptTool(name) {
     const n = String(name || '');
     const tail = n.indexOf(':') >= 0 ? n.slice(n.lastIndexOf(':') + 1) : n;
@@ -77,7 +78,7 @@ function clampConfig(raw, base = {}) {
         if (typeof v === 'boolean')
             out[k] = v;
     }
-    if (raw && typeof raw.uiFold === 'object' && !Array.isArray(raw.uiFold)) {
+    if (raw.uiFold && typeof raw.uiFold === 'object' && !Array.isArray(raw.uiFold)) {
         const foldOut = {};
         for (const k of ['behavior', 'trim', 'bg', 'quota', 'repeat']) {
             const v = raw.uiFold[k];
@@ -157,14 +158,47 @@ function getTrimConfig() {
         trimOnlyTools: Array.isArray(trimOnlyTools) ? trimOnlyTools.slice() : [],
     };
 }
+/** 损坏文件只能由覆盖全部默认字段且通过规范化校验的补丁替换。 */
+function isCompleteConfigPatch(patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch))
+        return false;
+    const normalized = clampConfig(patch);
+    return Object.keys(exports.DEFAULTS).every(k => {
+        if (!Object.prototype.hasOwnProperty.call(patch, k))
+            return false;
+        const value = patch[k];
+        if (k === 'uiFold')
+            return normalized[k] && Object.entries(value).every(([key, state]) => normalized[k][key] === state);
+        if (k === 'trimSkipTools' || k === 'trimOnlyTools') {
+            return Array.isArray(value) && value.length === normalized[k].length && value.every((v, i) => v === normalized[k][i]);
+        }
+        return normalized[k] === value && value !== undefined;
+    }) && (!Object.prototype.hasOwnProperty.call(patch, 'bgRoot') || typeof normalized.bgRoot === 'string');
+}
 /** 工具侧 set：合并补丁、写盘、立即应用到内存态 cfg（无需重装/重启）。 */
-async function setConfig(patch) {
+async function setConfig(patch, reset = false) {
     await ensureConfigLoaded();
     try {
         const path = configPath();
-        const exists = await Tools.Files.exists(path);
-        const diskRaw = exists.exists ? JSON.parse((await Tools.Files.read(path)).content) : {};
-        const base = exists.exists ? clampConfig(diskRaw) : {};
+        let diskRaw;
+        if (!reset) {
+            try {
+                const exists = await Tools.Files.exists(path);
+                if (exists.exists !== false) {
+                    if (exists.exists !== true || exists.isDirectory)
+                        throw new Error('config unavailable');
+                    const parsed = JSON.parse((await Tools.Files.read(path)).content);
+                    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+                        throw new Error('config is not an object');
+                    diskRaw = parsed;
+                }
+            }
+            catch {
+                if (!isCompleteConfigPatch(patch))
+                    throw new Error('无法读取配置；请恢复默认或提供有效的完整配置。');
+            }
+        }
+        const base = diskRaw ? clampConfig(diskRaw) : {};
         const patched = clampConfig(patch, base);
         const next = { ...exports.DEFAULTS, ...patched };
         // 磁盘组被整组校验判非法、且本次 patch 没显式改这三键时，原样保留磁盘值，不被 DEFAULTS 覆盖
@@ -173,10 +207,10 @@ async function setConfig(patch) {
         const patchTrimKeys = trimKeys.filter(k => Object.prototype.hasOwnProperty.call(patch ?? {}, k));
         // clampConfig 会给非法单值回落默认值，判定磁盘组时还要检查原值是否通过校验。
         const diskTrimInvalid = diskTrimKeys.length > 0 && (trimKeys.some(k => base[k] === undefined) ||
-            diskTrimKeys.some(k => base[k] !== diskRaw[k]));
+            diskTrimKeys.some(k => base[k] !== diskRaw?.[k]));
         if (diskTrimInvalid && patchTrimKeys.length === 0) {
             for (const k of trimKeys)
-                next[k] = diskRaw[k];
+                next[k] = diskRaw?.[k];
         }
         const dir = ToolPkg.getConfigDir().replace(/\/$/, '');
         await Tools.Files.mkdir(dir, true);
@@ -189,6 +223,8 @@ async function setConfig(patch) {
             ? JSON.stringify(verified[k]) !== JSON.stringify(next[k])
             : verified[k] !== next[k]))
             throw new Error('config read-back mismatch');
+        if (!Object.prototype.hasOwnProperty.call(verified, 'bgRoot'))
+            delete cfg.bgRoot;
         Object.assign(cfg, verified);
     }
     catch (e) {
@@ -198,7 +234,7 @@ async function setConfig(patch) {
 }
 /** 恢复出厂默认，写盘并即时生效。 */
 async function resetConfig() {
-    const result = await setConfig(exports.DEFAULTS);
+    const result = await setConfig(exports.DEFAULTS, true);
     if (!result.ok)
         throw new Error(result.error || 'config reset failed');
     return result.config;
@@ -247,7 +283,7 @@ function stateOf(chatId, now) {
     let s = states.get(chatId);
     lastChatId = chatId;
     if (!s) {
-        s = { chatId, lastSender: '(unknown)', lastSenderAt: 0, activeSince: now, inFlight: [], requestedCall: null, windowStart: now, calls: 0, icCalls: 0, budgetCalls: 0, softBlockedTool: '', hardBlockedTool: '', icRepeat: 0, icLastKey: '', warned: false, lastKey: '', repeat: 0, lastErr: '', errRepeat: 0, hardFailures: 0, failureFingerprint: '', failureKey: '', lastEventAt: now, lastBlockReason: '', exemptCalls: 0, warnKind: '' };
+        s = { chatId, lastSender: '(unknown)', lastSenderAt: 0, activeSince: now, inFlight: [], requestedCall: null, windowStart: now, calls: 0, icCalls: 0, budgetCalls: 0, hardBlockedTool: '', icRepeat: 0, icLastKey: '', warned: false, lastKey: '', repeat: 0, lastErr: '', errRepeat: 0, hardFailures: 0, failureFingerprint: '', failureKey: '', lastEventAt: now, lastBlockReason: '', exemptCalls: 0, warnKind: '' };
     }
     // Map insertion order tracks access without changing event/window timestamps.
     states.delete(chatId);
@@ -321,7 +357,6 @@ function onToolLifecycle(ev) {
             s.requestedCall = { toolName: p.toolName, key: pendingKey };
             s.failureKey = '';
             // A new attempt ends block result exemptions, even if no terminal event arrived.
-            s.softBlockedTool = '';
             s.hardBlockedTool = '';
             s.calls += 1;
             const key = normalize(p.toolName ?? '', p.parameters);
@@ -336,11 +371,10 @@ function onToolLifecycle(ev) {
         if (s.requestedCall?.key === key)
             s.requestedCall = null;
     }
-    // Both kinds of block can return a host tool error without executing the tool.
+    // A block can return a host tool error without executing the tool.
     // Match by tool name: intercept parameters is a schema, not the requested arguments.
     const toolName = String(p.toolName ?? '');
     if (['tool_execution_result', 'tool_execution_error'].includes(ev.event) && !isExemptTool(p.toolName)
-        && (!s.softBlockedTool || s.softBlockedTool !== toolName)
         && (!s.hardBlockedTool || s.hardBlockedTool !== toolName)) {
         const errText = typeof p.errorMessage === 'string' ? p.errorMessage : '';
         const hard = p.timedOut === true || /not allowed|Invalid tool invocation|Cannot access|Path is not a file/i.test(errText)
@@ -362,7 +396,7 @@ function onToolLifecycle(ev) {
         }
     }
     let decision;
-    if (ev.event === 'tool_call_intercept' && cfg.hardBlock) {
+    if (ev.event === trim.INTERCEPT_EVENT) {
         if (isExemptTool(p.toolName)) {
             // 自救通道：不累加 icCalls/icRepeat，也不做任何拦截判定
             s.exemptCalls += 1;
@@ -379,58 +413,53 @@ function onToolLifecycle(ev) {
             const hitRepeat = s.icRepeat >= cfg.repeatLimit;
             const hitBudget = s.budgetCalls + 1 >= cfg.hardCalls;
             const hitTime = now - s.activeSince >= cfg.hardMs;
-            if (hitRepeat || hitBudget || hitTime) {
-                s.budgetCalls += 1;
+            s.budgetCalls += 1;
+            if (cfg.hardBlock && (hitRepeat || hitBudget || hitTime)) {
                 s.hardBlockedTool = toolName;
                 s.lastBlockReason = hitRepeat ? '重复调用' : hitBudget ? '超出单轮工具调用预算' : '超出单轮时间预算';
                 s.icRepeat = 0;
-                decision = { action: 'block', reason: s.lastBlockReason + '，本次调用已拦截。立即在 content 里回用户：已验证结果、未完成项、阻塞、可行下一步。不再调工具，不伪称完成。' };
+                decision = trim.blockDecision(s.lastBlockReason + '，本次调用已拦截。立即在 content 里回用户：已验证结果、未完成项、阻塞、可行下一步。不再调工具，不伪称完成。');
             }
             else {
                 const reason = checkWarning(s, now);
                 if (reason) {
-                    // Count the attempt in calls/icCalls, but neither in the execution budget
-                    // nor in the repeat streak. Retrying starts a fresh streak.
+                    // 软提醒沿用旧行为：拦截本次调用并把提示放进 reason（模型可见）
                     s.icRepeat = 0;
                     s.icLastKey = '';
                     s.softBlockedTool = toolName;
                     s.inFlight = s.inFlight.filter((k) => k !== key);
-                    decision = { action: 'block', reason };
-                }
-                else {
-                    s.budgetCalls += 1;
+                    decision = trim.blockDecision(reason);
                 }
             }
         }
     }
-    // 只记录实际拦截，不记录普通事件或原始 payload（可能携带凭证）。
+    // 不记录普通事件或原始 payload（可能携带凭证）。
     if (decision)
         recordEvent({ event: 'block', timestampMs: now, chatId,
             toolName: p.toolName ?? '', calls: s.calls, icCalls: s.icCalls,
             action: 'block', reason: decision.reason });
     return decision;
 }
-const SOFT_TAIL = '这不是错误、不计失败，后续调用正常放行。';
 function checkWarning(s, now) {
-    if (!cfg.hardBlock || !cfg.warn || s.warned)
+    if (!cfg.warn || s.warned)
         return;
     let text;
     if (s.calls >= cfg.softCalls) {
         s.warnKind = 'calls';
-        text = `连续工具调用达到 ${cfg.softCalls} 次：先在 content 里回用户一句当前进度（已拿到什么、还缺什么），再继续。` + SOFT_TAIL;
+        text = `连续工具调用达到 ${cfg.softCalls} 次`;
     }
     else if (s.hardFailures >= cfg.failWarnLimit) {
         s.warnKind = 'errors';
-        text = `同工具同参数连续失败：在 content 里回用户一句失败原因并停下；原因不明就说尚未查明。`;
+        text = `连续失败达到 ${cfg.failWarnLimit} 次`;
     }
     else if (cfg.softMs > 0 && now - s.activeSince >= cfg.softMs) {
         s.warnKind = 'time';
-        text = `本轮耗时较久：先在 content 里回用户一句当前进展，再继续。` + SOFT_TAIL;
+        text = '本轮耗时较久';
     }
     if (!text)
         return;
     s.warned = true;
-    return '【软提醒 · 灯火阑珊】' + text;
+    return '【软提醒 · 灯火阑珊】' + text + '，本次调用已放行。';
 }
 // 兼容导出：宿主无轮内 prompt 注入点，不注册、不消费提醒。
 function onToolPrompt() { }
@@ -448,7 +477,7 @@ function persistentAdvice() {
         '连续硬失败时，先向用户说明失败原因与已试过的做法，再决定是否换一次实质不同的做法。',
         '同一工具同一参数反复调用视为原地打转，启用硬拦截时会按阻塞处理。',
         '启用硬拦截且达到调用或时长上限时，工具调用会被拒绝；请直接收尾并说明已验证结果、未完成项、阻塞与可行下一步。',
-        '触发式软提醒在 content 里回用户一句后继续原任务：它不是错误、不计失败，后续调用正常放行。',
+        '触发式软提醒仅通知用户，不会拦截本次调用，也不计作工具失败。',
         '历史中的「已裁 N 字符」标记表示该处 terminal 输出被压缩；当轮新产生的输出始终完整，不要为此重跑同一命令。',
         '后台任务可使用 bg_start 一次完成启动与提醒，也可自行准备任务文件后调用 bg_arm。任务完成、进程消失或到点时会通知，无需轮询等待。插件只提醒不干预，要不要在前台等自行判断。',
         '【灯火阑珊·自带工具（非系统内置）】当前工具表里看不到时，先 use_package(\'turn_guard\') 激活：turn_guard_status 查计数器/配置/最近触发事件；turn_guard_config 读改阈值与开关；turn_guard_recall 取回被裁剪的历史原文（省略 command 取最近一次）；bg_arm 给后台任务挂到点提醒；bg_start 一次启动后台任务并挂提醒（可传 taskDir 指定任务根）。',
