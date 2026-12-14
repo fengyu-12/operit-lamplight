@@ -26,3 +26,5 @@ npm-debug.log*
 # 本地基线与编辑器备份（tools/misc/baseline.py 产生）
 .baseline/
 *.bak-*
+# tsc/声明文件不进仓库
+dist/**/*.d.ts

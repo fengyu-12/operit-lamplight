@@ -526,7 +526,7 @@ async function Screen(ctx) {
             showBehavior.value ? ctx.UI.Column({ fillMaxWidth: true }, [
                 toggleRow("达到上限时拦截", "hardBlock", "触及硬阈值后拒绝工具调用，不影响软提醒开关"),
                 toggleRow("常驻收敛规则", "adviceEnabled", "将收敛规则加入系统提示，与触发式提醒独立"),
-                toggleRow("接近阈值时提醒", "warn", "达到软阈值、时长到点或同一做法连续失败时，注入一次提醒，不中断执行")
+                toggleRow("接近阈值时提醒", "warn", "达到软阈值、时长到点或同一做法连续失败时，拦截触发提醒的当次调用，后续调用可继续")
             ]) : ctx.UI.Spacer({ height: 0 })
         ])
     ]));

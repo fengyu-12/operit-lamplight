@@ -60,7 +60,7 @@ function unwrapTerminal(content, toolName) {
 function trimMarker(total, toolName) {
     const name = String(toolName || '');
     const short = name.slice(name.lastIndexOf(':') + 1);
-    return `[已裁 ${total} 字符·${short}]`;
+    return `[历史·${short}·已压缩·可召回·${total} 字符]`;
 }
 /** 逐行取头，首行超限时按码点硬切。 */
 function takeHead(text, maxLines, maxChars) {
@@ -173,7 +173,11 @@ function selfTest() {
     const toolName = 'super_admin:terminal';
     check('terminal-json', () => unwrapTerminal('{"output":["ab","cd"],"status":"completed"}', toolName) === 'abcd');
     check('terminal-whitelist', () => exports.DEFAULT_TRIM_ONLY_TOOLS.some(p => toolMatches(toolName, p) && toolMatches('terminal', p)));
-    check('trim-marker', () => recall_1.TRIMMED_RE.test(trimMarker(100, toolName)));
+    check('trim-marker', () => {
+        const marker = trimMarker(100, toolName);
+        return marker === '[历史·terminal·已压缩·可召回·100 字符]' &&
+            recall_1.TRIMMED_RE.test(marker) && recall_1.TRIMMED_RE.test('[已裁 100 字符·terminal]');
+    });
     check('intercept-block-reason', () => {
         const result = blockDecision('probe');
         return exports.INTERCEPT_EVENT === 'tool_call_intercept' && result.action === 'block' && result.reason === 'probe';
@@ -183,7 +187,7 @@ function selfTest() {
         const markdown = { kind: 'markdown', content: result.content };
         const cfg = { trimMaxChars: 40, trimHeadChars: 4, trimTailChars: 0 };
         const parts = trimHistory([{ kind: 'ASSISTANT', content: '', parts: [markdown, result] }], cfg)?.[0].parts;
-        return parts?.[0] === markdown && parts[1].content === 'xxxx\n[已裁 100 字符·terminal]';
+        return parts?.[0] === markdown && parts[1].content === `xxxx\n${trimMarker(100, toolName)}`;
     });
     return { ok: failed.length === 0, failed };
 }

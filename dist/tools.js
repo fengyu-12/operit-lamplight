@@ -2,7 +2,7 @@
 /* METADATA
 {
   "name": "turn_guard",
-  "version": "1.2.7",
+  "version": "1.2.9",
   "display_name": { "zh": "灯火阑珊", "en": "Turn Guard" },
   "description": {
     "zh": "对单轮任务做收敛判定：调用次数、同参重复、连续失败三路计数，超阈值时提醒或拦截，并按原因给出对应的收尾指令。",
@@ -67,8 +67,8 @@
       "name": "turn_guard_recall",
       "display": { "label": { "zh": "灯火阑珊回放", "en": "Turn guard recall" }, "icon": "history" },
       "description": {
-        "zh": "取回被裁 terminal 原文；省略 command 取最近一次",
-        "en": "Retrieve trimmed terminal output; omit command to get the most recent"
+        "zh": "看到「历史·terminal·已压缩·可召回」标记且确需原文时，用此工具恢复历史裁剪压掉的 terminal 输出。仅滚动保留最近 8 条，按 command 关键词查找，省略则取最近一条。",
+        "en": "Restore terminal output compressed in chat history only when you see the history compression marker and need the original. Only the last 8 entries are retained on a rolling basis. Search by command keyword or omit it for the latest entry."
       },
       "parameters": [
         {

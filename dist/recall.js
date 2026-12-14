@@ -16,8 +16,8 @@ const KEEP = 8;
 const MAX_BATCH = 8;
 /** 单批总字符上限，超出后按序丢弃后面的条目 */
 const MAX_CHARS = 200000;
-/** 已裁剪标记的结尾形态：`[已裁 N 字符·tool]` */
-exports.TRIMMED_RE = /\[已裁 \d+ 字符·[^\]]+\]\s*$/;
+/** 兼容旧会话中的「已裁」标记。 */
+exports.TRIMMED_RE = /\[(?:历史·[^\]\r\n]+·已压缩·可召回·\d+ 字符|已裁 \d+ 字符·[^\]\r\n]+)\]\s*$/;
 /** 存储目录（带结尾斜杠） */
 function cacheDir() {
     return String(ToolPkg.getLocalDataDir()).replace(/\/$/, '') + '/trim-cache/';
